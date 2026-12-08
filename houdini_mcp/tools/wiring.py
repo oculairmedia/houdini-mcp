@@ -15,6 +15,21 @@ from ._common import (
 logger = logging.getLogger("houdini_mcp.tools.wiring")
 
 
+def _connector_count(node: Any, method_name: str) -> int | None:
+    """Number of input/output connectors a node exposes, or None if unknowable.
+
+    ``inputConnectors()``/``outputConnectors()`` exist on every hou.Node, but a
+    fake or partially constructed node may not implement them; in that case we
+    skip the range check and let Houdini validate. Any failure here means
+    "unknown", never "zero".
+    """
+    try:
+        return len(getattr(node, method_name)())
+    except Exception as e:  # noqa: BLE001 - any failure means "unknown", not "zero"
+        logger.debug(f"Could not count {method_name} on {node}: {e}")
+        return None
+
+
 @handle_connection_errors("connect_nodes")
 def connect_nodes(
     src_path: str,
@@ -69,6 +84,30 @@ def connect_nodes(
     except Exception as e:
         logger.warning(f"Could not validate node categories: {e}")
         # Continue if category check fails - let Houdini validate
+
+    # Refuse an index the node does not have before touching setInput(). hou
+    # raises a generic error for an out-of-range index; name the offending
+    # side so the caller can correct it without a round trip.
+    for label, node, index, count_fn in (
+        ("dst_input_index", dst_node, dst_input_index, "inputConnectors"),
+        ("src_output_index", src_node, src_output_index, "outputConnectors"),
+    ):
+        connector_count = _connector_count(node, count_fn)
+        if index < 0 or (connector_count is not None and index >= connector_count):
+            if connector_count is not None:
+                message = (
+                    f"{label}={index} is out of range for {node.path()} (0..{connector_count - 1})"
+                )
+            else:
+                message = f"{label}={index} must be >= 0"
+            return {
+                "status": "error",
+                "error": "invalid_input",
+                "message": message,
+                "node": node.path(),
+                label: index,
+                "available": connector_count,
+            }
 
     # Check if destination input is already connected
     existing_inputs = dst_node.inputs()

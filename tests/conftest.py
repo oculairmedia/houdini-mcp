@@ -18,6 +18,7 @@ class MockHouNode:
         type_description: str = "Geometry",
         children: list["MockHouNode"] | None = None,
         params: dict[str, Any] | None = None,
+        num_inputs: int | None = None,
     ):
         self._path = path
         self._name = name
@@ -27,6 +28,9 @@ class MockHouNode:
         self._params: dict[str, Any] = (
             params if params is not None else {"tx": 0.0, "ty": 0.0, "tz": 0.0}
         )
+        # Connector count the node type exposes. None keeps the legacy
+        # grow-on-wire behavior; an int lets tests exercise range checks.
+        self._num_inputs: int | None = num_inputs
         self._inputs: list[Any] = []
         self._outputs: list[Any] = []
         self._display_flag = True
@@ -98,8 +102,20 @@ class MockHouNode:
     def outputs(self) -> list[Any]:
         return self._outputs
 
+    def outputConnectors(self) -> list[tuple]:
+        """Every hou.Node exposes at least output 0; SOPs typically one."""
+        return [(0, 0)]
+
     def inputConnectors(self) -> list[tuple]:
-        """Return list of (input_index, output_index) tuples for each input."""
+        """Return list of (input_index, output_index) tuples for each input.
+
+        Like real hou, reports the type's full connector list whether or not
+        each input is wired. ``num_inputs`` declares the count explicitly;
+        otherwise every SOP is assumed to expose at least input 0.
+        """
+        declared = self._num_inputs if self._num_inputs is not None else 1
+        while len(self._inputs) < declared:
+            self._inputs.append(None)
         connectors = []
         for idx, inp in enumerate(self._inputs):
             if inp is not None:
@@ -188,7 +204,12 @@ class MockHouNode:
                 }
             )
 
-        new_node = MockHouNode(path=new_path, name=new_name, node_type=node_type, params=params)
+        # Multi-input types declare their connector count so range checks
+        # behave as they do against real hou.
+        num_inputs = {"merge": 8, "blend": 2, "switch": 2}.get(node_type)
+        new_node = MockHouNode(
+            path=new_path, name=new_name, node_type=node_type, params=params, num_inputs=num_inputs
+        )
         new_node._parent = self  # Set parent reference
         self._children.append(new_node)
         return new_node

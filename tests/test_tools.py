@@ -1965,7 +1965,7 @@ class TestConnectNodes:
 
         grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
         sphere = MockHouNode(path="/obj/geo1/sphere1", name="sphere1", node_type="sphere")
-        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge")
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=2)
 
         mock_connection.add_node(grid)
         mock_connection.add_node(sphere)
@@ -1985,6 +1985,68 @@ class TestConnectNodes:
 
         assert merge._inputs[0] == grid
         assert merge._inputs[1] == sphere
+
+    def test_connect_nodes_refuses_input_index_the_node_lacks(self, mock_connection):
+        """An out-of-range dst_input_index is refused before setInput (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        # A two-input SOP: index 2 does not exist.
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=2)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(merge)
+
+        result = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/merge1", 2, 0, host="localhost", port=18811
+        )
+
+        assert result["status"] == "error"
+        assert result["error"] == "invalid_input"
+        assert result["node"] == "/obj/geo1/merge1"
+        assert result["dst_input_index"] == 2
+        assert result["available"] == 2
+        assert "0..1" in result["message"]
+        assert merge._inputs == [None, None], "setInput must not have run"
+
+    def test_connect_nodes_refuses_negative_index(self, mock_connection):
+        """Negative indices are refused on either side (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(noise)
+
+        bad_dst = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", -1, 0, host="localhost", port=18811
+        )
+        assert bad_dst["status"] == "error"
+        assert bad_dst["error"] == "invalid_input"
+        assert "dst_input_index" in bad_dst["message"]
+
+        bad_src = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", 0, -1, host="localhost", port=18811
+        )
+        assert bad_src["status"] == "error"
+        assert bad_src["error"] == "invalid_input"
+        assert "src_output_index" in bad_src["message"]
+
+    def test_connect_nodes_refuses_output_index_the_node_lacks(self, mock_connection):
+        """src_output_index beyond the source's outputs is refused (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(noise)
+
+        result = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", 0, 3, host="localhost", port=18811
+        )
+        assert result["status"] == "error"
+        assert result["error"] == "invalid_input"
+        assert result["src_output_index"] == 3
+        assert noise._inputs == [None], "setInput must not have run"
 
 
 class TestDisconnectNodeInput:
