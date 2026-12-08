@@ -156,7 +156,21 @@ class NodeTypeCache(BaseCache):
                 return self._all_types
 
             self._record_miss()
-            self._populate(hou)
+            if self._all_types:
+                # Expired or invalidated, but a previous successful load is on
+                # hand. Try to refresh; if Houdini is unreachable, serve the
+                # stale table (node types are effectively static in a session)
+                # rather than either failing or caching an empty answer.
+                try:
+                    self._populate(hou)
+                except Exception:
+                    logger.warning(
+                        "Node type cache refresh failed; serving stale table of "
+                        f"{len(self._all_types)} types"
+                    )
+                    self._valid = True
+            else:
+                self._populate(hou)
             return self._all_types
 
     def filter_types(
@@ -246,8 +260,14 @@ class NodeTypeCache(BaseCache):
                 all_types, by_category, categories = self._populate_standard(hou)
 
         except Exception as e:
+            # A failed load must never be cached as a valid empty answer: that
+            # would make list_node_types report "zero types" as a success for a
+            # whole TTL window and hide a transient Houdini failure. Keep any
+            # previously valid contents (served stale by get_all_types) and
+            # surface the failure to the caller.
             logger.warning(f"Cache population failed: {e}")
-            all_types, by_category, categories = [], {}, []
+            self._stats.misses += 1
+            raise
 
         self._all_types = all_types
         self._by_category = by_category

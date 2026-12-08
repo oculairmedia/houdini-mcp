@@ -1,0 +1,121 @@
+"""Node type cache must never present a failed load as a valid empty answer.
+
+Regression for houdini-mcp-2xu (fork brandon-fryslie/houdini-mcp#51): a
+populate exception used to be caught, logged, and the cache marked valid with
+zero entries, so ``list_node_types`` reported "no node types" as a success for
+the whole TTL window and hid a transient Houdini failure.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+
+from houdini_mcp.tools import cache as cache_module
+from houdini_mcp.tools.cache import node_type_cache
+
+
+@pytest.fixture
+def fresh_cache() -> None:
+    """Give each test an empty, invalid node type cache."""
+    with node_type_cache._lock:
+        node_type_cache._all_types = []
+        node_type_cache._by_category = {}
+        node_type_cache._categories = []
+        node_type_cache._valid = False
+    yield
+    with node_type_cache._lock:
+        node_type_cache._all_types = []
+        node_type_cache._by_category = {}
+        node_type_cache._categories = []
+        node_type_cache._valid = False
+
+
+def _failing_populate(exc: Exception):
+    def _fail(self, hou):
+        raise exc
+
+    return _fail
+
+
+def _fake_populate(types: list[dict[str, str]]):
+    def _ok(self, hou):
+        self._all_types = types
+        self._by_category = {t["category"]: [t] for t in types}
+        self._categories = sorted({t["category"] for t in types})
+        self._valid = True
+        self._stats.entry_count = len(types)
+
+    return _ok
+
+
+SPHERE = {"category": "Sop", "name": "sphere", "description": "Sphere"}
+
+
+class TestFailedLoadIsNotCached:
+    def test_first_load_failure_raises_and_leaves_cache_invalid(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
+            with pytest.raises(RuntimeError, match="rpc down"):
+                node_type_cache.get_all_types(hou=None)
+
+        assert node_type_cache.is_valid() is False
+        assert node_type_cache._all_types == []
+
+    def test_next_call_retries_after_failure(self, fresh_cache):
+        # First attempt fails, second succeeds: the failure must not be sticky.
+        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
+            with pytest.raises(RuntimeError):
+                node_type_cache.get_all_types(hou=None)
+
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            result = node_type_cache.get_all_types(hou=None)
+
+        assert result == [SPHERE]
+        assert node_type_cache.is_valid() is True
+
+
+class TestStaleTableIsServedOnRefreshFailure:
+    def test_prior_valid_table_survives_a_failed_refresh(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+
+        # Expire the cache so the next call attempts a refresh, which fails.
+        node_type_cache._valid = False
+        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
+            result = node_type_cache.get_all_types(hou=None)  # must not raise
+
+        assert result == [SPHERE]
+        assert node_type_cache.is_valid() is True
+
+
+class TestListNodeTypesSurfacesFailure:
+    def test_list_node_types_reports_error_when_no_table_available(self, fresh_cache):
+        from houdini_mcp.tools import list_node_types
+
+        with (
+            patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))),
+            patch("houdini_mcp.tools.nodes.ensure_connected", return_value=object()),
+        ):
+            result = list_node_types(None, host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "rpc down" in result["error"]
+        assert "node_types" not in result
+
+    def test_list_node_types_succeeds_on_stale_table(self, fresh_cache):
+        from houdini_mcp.tools import list_node_types
+
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+        node_type_cache._valid = False
+
+        with (
+            patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))),
+            patch("houdini_mcp.tools.nodes.ensure_connected", return_value=object()),
+        ):
+            result = list_node_types(None, host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert result["count"] == 1
+        assert result["node_types"][0]["name"] == "sphere"

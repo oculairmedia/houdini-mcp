@@ -354,8 +354,19 @@ def list_node_types(
         offset = 0
 
     # Populate cache if needed (first call fetches all types)
-    # This is done automatically by get_all_types()
-    node_type_cache.get_all_types(hou, host, port)
+    # This is done automatically by get_all_types(). A failed load with no
+    # stale table on hand propagates here; report it instead of a success
+    # envelope over an empty list.
+    try:
+        node_type_cache.get_all_types(hou, host, port)
+    except Exception as e:
+        logger.error(f"list_node_types: node type cache could not be populated: {e}")
+        return {
+            "status": "error",
+            "error": str(e),
+            "message": "Node types could not be read from Houdini. "
+            "The node type cache was not updated; retry the call.",
+        }
 
     # Filter from cache (instant)
     node_types, total_matched, has_more = node_type_cache.filter_types(
