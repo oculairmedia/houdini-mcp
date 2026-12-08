@@ -387,6 +387,9 @@ class MockHouModule:
         self.hipFile.saveAndBackup = MagicMock()
         self.hipFile.load = MagicMock()
         self.hipFile.clear = MagicMock()
+        # Unsaved-change state is False unless a test sets it; a bare
+        # MagicMock would be truthy and make every scene tool back up.
+        self.hipFile.hasUnsavedChanges = MagicMock(return_value=False)
 
         # Mock cookState enum
         self.cookState = MagicMock()

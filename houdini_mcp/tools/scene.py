@@ -9,6 +9,9 @@ This module provides tools for managing Houdini scenes:
 """
 
 import logging
+import os
+import time
+from pathlib import Path
 from typing import Any
 
 from ._common import (
@@ -74,9 +77,55 @@ def save_scene(
 
 
 @handle_connection_errors("load_scene")
+def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
+    """Write a backup of the open scene before it is replaced or cleared.
+
+    Returns a ``{"backup": path}`` dict when a backup was written, an empty
+    dict when the scene had no unsaved changes, or ``None`` when a backup was
+    needed but failed (the caller must abort). A hipFile that cannot report
+    unsaved changes is treated as having none, so older hosts keep working.
+    """
+    try:
+        has_unsaved = bool(hou.hipFile.hasUnsavedChanges())
+    except Exception as e:  # noqa: BLE001 - no method on this host means nothing to save
+        logger.debug(f"hasUnsavedChanges unavailable ({e}); skipping backup")
+        return {}
+
+    if not has_unsaved:
+        return {}
+
+    current = hou.hipFile.path() or "untitled"
+    stem = current.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "untitled"
+    if stem.lower().endswith((".hip", ".hiplc", ".hipnc")):
+        stem = stem.rsplit(".", 1)[0]
+    backup_dir = os.getenv("HOUDINI_MCP_BACKUP_DIR", "").strip()
+    if backup_dir:
+        Path(backup_dir).expanduser().mkdir(parents=True, exist_ok=True)
+        backup_path = str(
+            Path(backup_dir).expanduser()
+            / f"{stem}.pre-{reason}-{time.strftime('%Y%m%d-%H%M%S')}.hip"
+        )
+    else:
+        backup_path = f"{current}.pre-{reason}-{time.strftime('%Y%m%d-%H%M%S')}.hip"
+
+    try:
+        hou.hipFile.save(backup_path)
+    except Exception as e:
+        logger.error(f"Backup before {reason} failed: {e}")
+        return None
+
+    logger.info(f"Backed up unsaved scene to {backup_path} before {reason}")
+    return {"backup": backup_path}
+
+
+@handle_connection_errors("load_scene")
 def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> dict[str, Any]:
     """
     Load a Houdini scene file.
+
+    If the open scene has unsaved changes it is backed up first and the backup
+    path is returned; a failed backup aborts the load so no work is lost.
+    Warnings Houdini raises while loading are returned rather than dropped.
 
     Args:
         file_path: Path to the .hip file to load
@@ -86,12 +135,28 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
     """
     hou = ensure_connected(host, port)
 
-    hou.hipFile.load(file_path)
+    backup = _backup_if_unsaved(hou, "load")
+    if backup is None:
+        return {
+            "status": "error",
+            "message": "Open scene has unsaved changes and the backup failed; load aborted.",
+            "file_path": file_path,
+        }
+
+    warnings = hou.hipFile.load(file_path)
 
     # Invalidate caches since scene context changed
     invalidate_all_caches()
 
-    return {"status": "success", "message": "Scene loaded", "file_path": file_path}
+    result: dict[str, Any] = {
+        "status": "success",
+        "message": "Scene loaded",
+        "file_path": file_path,
+        **backup,
+    }
+    if warnings:
+        result["warnings"] = [str(w) for w in warnings]
+    return result
 
 
 @handle_connection_errors("new_scene")
@@ -104,12 +169,19 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
     """
     hou = ensure_connected(host, port)
 
+    backup = _backup_if_unsaved(hou, "clear")
+    if backup is None:
+        return {
+            "status": "error",
+            "message": "Open scene has unsaved changes and the backup failed; new scene aborted.",
+        }
+
     hou.hipFile.clear()
 
     # Invalidate caches since scene context changed
     invalidate_all_caches()
 
-    return {"status": "success", "message": "New scene created"}
+    return {"status": "success", "message": "New scene created", **backup}
 
 
 @handle_connection_errors("serialize_scene")
