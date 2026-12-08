@@ -22,9 +22,9 @@ services:
       retries: 3
       start_period: 10s
     labels:
-      - homepage.group=Development Tools
+      - homepage.group=MCP Services
       - homepage.name=Houdini MCP
-      - homepage.icon=si-docker
+       - homepage.icon=mdi-connection
       - homepage.href=http://192.168.50.90:3055
       - homepage.description=Houdini MCP server
 
