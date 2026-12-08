@@ -123,6 +123,64 @@ class TestEvasionProperties:
 
 
 # ---------------------------------------------------------------------------
+# Scene-replacement and HScript refusal (houdini-mcp-3bb)
+# ---------------------------------------------------------------------------
+
+
+class TestSceneReplacementRefused:
+    """Replacing the open scene or running HScript must be refused like
+    hipFile.clear() already is, including via imports and rebinding."""
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "hou.hipFile.load('/tmp/other.hip')",
+            "hou.hipFile.setName('/tmp/renamed.hip')",
+            "hou.hipFile . load ( '/tmp/other.hip' )",
+            "from hou import hipFile\nhipFile.load('/tmp/other.hip')",
+            "from hou import hipFile as hf\nhf.setName('/tmp/x.hip')",
+            "hip = hou.hipFile\nhip.load('/tmp/other.hip')",
+        ],
+    )
+    def test_scene_replacement_detected(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        hits = _detect_dangerous_code(code)
+        assert any("hipFile" in h for h in hits), f"expected hipFile detection for: {code!r}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "hou.hscript('ls /')",
+            "hou . hscript ( 'ls /' )",
+            "from hou import hscript\nhscript('ls /')",
+            "hs = hou.hscript\nhs('ls /')",
+        ],
+    )
+    def test_hscript_detected(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        hits = _detect_dangerous_code(code)
+        assert any("hscript" in h for h in hits), f"expected hscript detection for: {code!r}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            # Saving to a new file does not discard the open scene.
+            "hou.hipFile.save('/tmp/copy.hip')",
+            "hou.hipFile.path()",
+            "hou.hipFile.hasUnsavedChanges()",
+            # An unrelated attribute named `load` on some other object.
+            "node.parm('file').load()",
+        ],
+    )
+    def test_scene_reads_and_saves_allowed(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        assert _detect_dangerous_code(code) == [], f"must not flag: {code!r}"
+
+
+# ---------------------------------------------------------------------------
 # AC3: policy profiles (read-only / normal / privileged)
 # ---------------------------------------------------------------------------
 

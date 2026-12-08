@@ -293,6 +293,21 @@ DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     (r"\bpty\s*\.\s*spawn\s*\(", "pty.spawn() - shell execution"),
     (r'\bopen\s*\([^)]*["\'][wax]', "open() with write mode - file writing"),
     (r"\bhou\s*\.\s*hipFile\s*\.\s*clear\s*\(", "hou.hipFile.clear() - scene wipe"),
+    # Replacing or renaming the open scene discards the artist's current
+    # session. Saving to a *new* file (hipFile.save) is not listed: it does not
+    # discard the open scene.
+    (
+        r"\bhou\s*\.\s*hipFile\s*\.\s*load\s*\(",
+        "hou.hipFile.load() - replaces the open scene",
+    ),
+    (
+        r"\bhou\s*\.\s*hipFile\s*\.\s*setName\s*\(",
+        "hou.hipFile.setName() - renames the open scene file",
+    ),
+    (
+        r"\bhou\s*\.\s*hscript\s*\(",
+        "hou.hscript() - HScript command execution (bypasses Python policy)",
+    ),
     # Dynamic execution primitives (common evasion vectors).
     # Standalone builtin eval only; Houdini's safe parameter read `.eval()` is
     # an ordinary method call and must remain usable under normal policy.
@@ -370,16 +385,43 @@ def _detect_dangerous_code(code: str) -> list[str]:
         "ftplib": {"FTP", "FTP_TLS"},
     }
     imported_aliases: dict[str, str] = {}
+    # `from hou import hipFile` / `from hou import hscript` rebind the dangerous
+    # attribute under a bare name, which the regex layer never sees.
+    hou_submodules = {"hipFile": "hou.hipFile", "hscript": "hou.hscript"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in dangerous_from_imports:
             for alias in node.names:
                 if alias.name in dangerous_from_imports[node.module]:
                     imported_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module == "hou":
+            for alias in node.names:
+                if alias.name in hou_submodules:
+                    imported_aliases[alias.asname or alias.name] = hou_submodules[alias.name]
+        elif isinstance(node, ast.Assign):
+            # `hip = hou.hipFile` / `hs = hou.hscript`: a plain attribute
+            # rebinding, which the import scan above never sees.
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "hou"
+                    and node.value.attr in hou_submodules
+                ):
+                    imported_aliases[target.id] = hou_submodules[node.value.attr]
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in imported_aliases:
                 detected.append(
                     f"{imported_aliases[node.func.id]}() - imported dangerous operation"
                 )
+            # `hip = hou.hipFile` then `hip.load(...)`: attribute rebinding.
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"load", "setName", "clear"}
+                and isinstance(node.func.value, ast.Name)
+                and imported_aliases.get(node.func.value.id) == "hou.hipFile"
+            ):
+                detected.append(f"hou.hipFile.{node.func.attr}() - imported scene replacement")
             elif (
                 isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
