@@ -9,7 +9,9 @@ This module contains common utilities used across all tool modules:
 """
 
 import ast
+import inspect
 import logging
+import math
 import re
 from typing import Any
 
@@ -89,6 +91,27 @@ import traceback
 from collections.abc import Callable
 
 
+def _non_finite_argument(func: Callable, args: tuple, kwargs: dict) -> str | None:
+    """Name the first float/int argument that is NaN or ±Infinity, if any.
+
+    Every tool passes through ``handle_connection_errors``, so this is the
+    single place numeric arguments are checked before any ``hou`` call. ``bool``
+    is an ``int`` subclass and always finite, so it is skipped. Values that are
+    not numbers (strings, lists, None) are left to the tool's own validation.
+    """
+    try:
+        bound = inspect.signature(func).bind(*args, **kwargs)
+    except (TypeError, ValueError):
+        return None  # signature mismatch is the tool's own error to report
+    bound.apply_defaults()
+    for name, value in bound.arguments.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
+            return name
+    return None
+
+
 def handle_connection_errors(operation_name: str) -> Callable:
     """
     Decorator that wraps tool functions with consistent error handling.
@@ -115,6 +138,17 @@ def handle_connection_errors(operation_name: str) -> Callable:
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
         def wrapper(*args, **kwargs) -> dict[str, Any]:
+            bad = _non_finite_argument(func, args, kwargs)
+            if bad is not None:
+                return {
+                    "status": "error",
+                    "error": "invalid_input",
+                    "message": (
+                        f"{bad} must be a finite number; NaN and Infinity are refused "
+                        "before they reach Houdini"
+                    ),
+                    "parameter": bad,
+                }
             try:
                 return func(*args, **kwargs)
             except HoudiniConnectionError as e:
@@ -129,6 +163,7 @@ def handle_connection_errors(operation_name: str) -> Callable:
                     "traceback": traceback.format_exc(),
                 }
 
+        wrapper._houdini_guarded = True  # type: ignore[attr-defined]
         return wrapper
 
     return decorator
