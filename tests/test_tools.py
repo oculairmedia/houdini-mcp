@@ -1,7 +1,11 @@
 """Tests for the Houdini MCP tools."""
 
+import errno
+import socket
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tests.conftest import MockHouNode
 
@@ -3288,6 +3292,44 @@ class TestConnectionErrorHandling:
         assert result["recoverable"] is True
 
 
+class TestIsConnectionError:
+    """Tests for the is_connection_error predicate."""
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            EOFError(),
+            BrokenPipeError(),
+            ConnectionResetError(),
+            ConnectionRefusedError(),
+            TimeoutError(),
+            socket.gaierror(),
+            OSError(errno.ENETUNREACH, "x"),
+            OSError(errno.EHOSTUNREACH, "x"),
+        ],
+    )
+    def test_transport_failures_are_connection_errors(self, exc):
+        from houdini_mcp.tools._common import is_connection_error
+
+        assert is_connection_error(exc) is True
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            FileNotFoundError(2, "x", "/nope"),
+            PermissionError(13, "x"),
+            IsADirectoryError(21, "x"),
+            OSError("no errno"),
+            ValueError("x"),
+            KeyError("x"),
+        ],
+    )
+    def test_local_errors_are_not_connection_errors(self, exc):
+        from houdini_mcp.tools._common import is_connection_error
+
+        assert is_connection_error(exc) is False
+
+
 class TestHandleConnectionErrorsDecorator:
     """Tests for the @handle_connection_errors decorator."""
 
@@ -3345,6 +3387,36 @@ class TestHandleConnectionErrorsDecorator:
         assert result["status"] == "error"
         assert result["error_type"] == "connection_error"
         assert result["recoverable"] is True
+
+    def test_decorator_local_os_error_is_not_connection_loss(self):
+        """A local FileNotFoundError must not disconnect a healthy link."""
+        from houdini_mcp.tools._common import handle_connection_errors
+
+        @handle_connection_errors("test_operation")
+        def local_failure():
+            raise FileNotFoundError("/nope/out.png")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = local_failure()
+
+        assert result["status"] == "error"
+        assert result.get("error_type") != "connection_error"
+        mock_disconnect.assert_not_called()
+
+    def test_decorator_network_errno_os_error_is_connection_loss(self):
+        """An OSError with a network errno is still treated as connection loss."""
+        from houdini_mcp.tools._common import handle_connection_errors
+
+        @handle_connection_errors("test_operation")
+        def network_failure():
+            raise OSError(errno.ENETUNREACH, "Network unreachable")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = network_failure()
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
 
     def test_decorator_handles_generic_exception(self):
         """Test decorator handles generic exceptions with traceback."""

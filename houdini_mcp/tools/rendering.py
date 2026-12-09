@@ -11,12 +11,12 @@ import traceback
 from typing import Any
 
 from ._common import (
-    CONNECTION_ERRORS,
     HoudiniConnectionError,
     _handle_connection_error,
     ensure_connected,
     get_connection,
     handle_connection_errors,
+    is_connection_error,
     validate_resolution,
 )
 
@@ -326,9 +326,9 @@ def render_viewport(
 
     except HoudiniConnectionError as e:
         return {"status": "error", "message": str(e)}
-    except CONNECTION_ERRORS as e:
-        return _handle_connection_error(e, "rendering_viewport")
     except Exception as e:
+        if is_connection_error(e):
+            return _handle_connection_error(e, "rendering_viewport")
         logger.error(f"Error rendering viewport: {e}")
         return {"status": "error", "message": str(e), "traceback": traceback.format_exc()}
 
@@ -653,9 +653,9 @@ def render_quad_view(
 
     except HoudiniConnectionError as e:
         return {"status": "error", "message": str(e)}
-    except CONNECTION_ERRORS as e:
-        return _handle_connection_error(e, "render_quad_view")
     except Exception as e:
+        if is_connection_error(e):
+            return _handle_connection_error(e, "render_quad_view")
         logger.error(f"Error in render_quad_view: {e}")
         return {"status": "error", "message": str(e), "traceback": traceback.format_exc()}
 

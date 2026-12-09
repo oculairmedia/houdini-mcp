@@ -4,7 +4,9 @@ Pure policy lives in :mod:`houdini_mcp.core`. This module keeps compatibility
 re-exports while owning connection error translation and ``hou`` serialization.
 """
 
+import errno
 import logging
+import socket
 from typing import Any
 
 from ..adapters.hou_serialization import (
@@ -58,6 +60,7 @@ __all__ = [
     "DEFAULT_OPERATION_TIMEOUT",
     # Error handling
     "CONNECTION_ERRORS",
+    "is_connection_error",
     "_handle_connection_error",
     "handle_connection_errors",  # Decorator for consistent error handling
     # Code safety
@@ -109,7 +112,7 @@ def handle_connection_errors(operation_name: str) -> Callable:
 
     Handles the three-tier error pattern:
     1. HoudiniConnectionError - Returns simple error response
-    2. CONNECTION_ERRORS - Calls _handle_connection_error for graceful recovery
+    2. Transport failures (is_connection_error) - Calls _handle_connection_error for graceful recovery
     3. Generic Exception - Logs and returns error with traceback
 
     Args:
@@ -144,9 +147,9 @@ def handle_connection_errors(operation_name: str) -> Callable:
                 return func(*args, **kwargs)
             except HoudiniConnectionError as e:
                 return {"status": "error", "message": str(e)}
-            except CONNECTION_ERRORS as e:
-                return _handle_connection_error(e, operation_name)
             except Exception as e:
+                if is_connection_error(e):
+                    return _handle_connection_error(e, operation_name)
                 logger.error(f"Error during {operation_name}: {e}")
                 return {
                     "status": "error",
@@ -160,17 +163,46 @@ def handle_connection_errors(operation_name: str) -> Callable:
     return decorator
 
 
-# RPyC and connection-related exceptions that indicate broken/timed-out connections
-# These should return graceful error responses, not crash the MCP server
+# errno values that mean the network path to Houdini failed (as opposed to a local
+# filesystem or permission problem, which also surfaces as OSError).
+_NETWORK_ERRNOS = frozenset(
+    {
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.EHOSTDOWN,
+        errno.ECONNREFUSED,
+        errno.ETIMEDOUT,
+        errno.ENOTCONN,
+        errno.ESHUTDOWN,
+        errno.ECONNRESET,
+        errno.ECONNABORTED,
+        errno.EPIPE,
+    }
+)
+
+# Exception types that always indicate a broken/timed-out connection.
+# NOTE: classification must go through is_connection_error(), because errno-based
+# network OSErrors (e.g. ENETUNREACH) are not expressible as a tuple of types; bare
+# OSError is deliberately excluded so local FileNotFoundError/PermissionError are
+# not mistaken for connection loss.
 CONNECTION_ERRORS = (
     EOFError,  # Connection closed unexpectedly
-    BrokenPipeError,  # Pipe broken
-    ConnectionResetError,  # Connection reset by peer
-    ConnectionRefusedError,  # Connection refused
-    ConnectionAbortedError,  # Connection aborted
+    ConnectionError,  # BrokenPipe/Reset/Refused/Aborted
     TimeoutError,  # Operation timed out
-    OSError,  # Various OS-level connection errors
+    socket.gaierror,  # Houdini host name could not be resolved
 )
+
+
+def is_connection_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` indicates loss of the Houdini connection.
+
+    Other OSErrors (FileNotFoundError, PermissionError, IsADirectoryError, generic
+    OSError without a network errno) are local problems and return False.
+    """
+    if isinstance(exc, (*CONNECTION_ERRORS, socket.timeout)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _NETWORK_ERRNOS
 
 
 def _handle_connection_error(e: Exception, operation: str) -> dict[str, Any]:
