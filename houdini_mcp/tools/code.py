@@ -115,6 +115,31 @@ def _run_code_thread(
         exec_traceback[0] = traceback.format_exc()
 
 
+def _output_fields(
+    stdout_text: str,
+    stderr_text: str,
+    max_stdout_size: int,
+    max_stderr_size: int,
+) -> dict[str, Any]:
+    """Build stdout/stderr result fields, flagging any truncated stream.
+
+    A truncated stream always carries both ``<name>_truncated`` and
+    ``<name>_warning``; the keys are absent when nothing was truncated. Shared
+    by every execute_code result path so callers see one shape.
+    """
+    fields: dict[str, Any] = {}
+    for name, text, limit in (
+        ("stdout", stdout_text, max_stdout_size),
+        ("stderr", stderr_text, max_stderr_size),
+    ):
+        value, truncated = _truncate_output(text, limit)
+        fields[name] = value
+        if truncated:
+            fields[f"{name}_truncated"] = True
+            fields[f"{name}_warning"] = f"{name} truncated to {limit} bytes"
+    return fields
+
+
 def _build_audit(
     *,
     code: str,
@@ -501,8 +526,12 @@ def execute_code(
             "status": "error",
             "message": f"Execution timeout: code did not complete within {timeout} seconds",
             "policy": policy,
-            "stdout": stdout_capture.getvalue()[:max_stdout_size],
-            "stderr": stderr_capture.getvalue()[:max_stderr_size],
+            **_output_fields(
+                stdout_capture.getvalue(),
+                stderr_capture.getvalue(),
+                max_stdout_size,
+                max_stderr_size,
+            ),
             "timeout": timeout,
             "warning": warning,
             "rollback": {
@@ -543,41 +572,33 @@ def execute_code(
 
     # --- Exception during execution -----------------------------------------
     if exec_exception[0] is not None:
-        stdout_val, stdout_truncated = _truncate_output(stdout_capture.getvalue(), max_stdout_size)
-        stderr_val, stderr_truncated = _truncate_output(stderr_capture.getvalue(), max_stderr_size)
         error_result: dict[str, Any] = {
             "status": "error",
             "message": str(exec_exception[0]),
             "traceback": exec_traceback[0],
-            "stdout": stdout_val,
-            "stderr": stderr_val,
+            **_output_fields(
+                stdout_capture.getvalue(),
+                stderr_capture.getvalue(),
+                max_stdout_size,
+                max_stderr_size,
+            ),
             "policy": policy,
             "audit": audit,
         }
-        if stdout_truncated:
-            error_result["stdout_truncated"] = True
-        if stderr_truncated:
-            error_result["stderr_truncated"] = True
         return error_result
 
     # --- Success -------------------------------------------------------------
-    stdout_val, stdout_truncated = _truncate_output(stdout_capture.getvalue(), max_stdout_size)
-    stderr_val, stderr_truncated = _truncate_output(stderr_capture.getvalue(), max_stderr_size)
-
     result = {
         "status": "success",
-        "stdout": stdout_val,
-        "stderr": stderr_val,
+        **_output_fields(
+            stdout_capture.getvalue(),
+            stderr_capture.getvalue(),
+            max_stdout_size,
+            max_stderr_size,
+        ),
         "policy": policy,
         "audit": audit,
     }
-
-    if stdout_truncated:
-        result["stdout_truncated"] = True
-        result["stdout_warning"] = f"stdout truncated to {max_stdout_size} bytes"
-    if stderr_truncated:
-        result["stderr_truncated"] = True
-        result["stderr_warning"] = f"stderr truncated to {max_stderr_size} bytes"
 
     if capture_diff:
         _after_scene = _serialize_scene_state(hou)

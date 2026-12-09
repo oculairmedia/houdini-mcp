@@ -444,6 +444,75 @@ class TestExecuteCodeTimeout:
         assert result["status"] == "success"
 
 
+class TestExecuteCodeTruncationConsistency:
+    """Truncation is reported identically on the success, exception, and timeout paths."""
+
+    def test_success_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('x' * 1000)", max_stdout_size=100, host="localhost", port=18811
+        )
+        assert result["status"] == "success"
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+
+    def test_exception_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('x' * 1000)\nraise ValueError('boom')",
+            max_stdout_size=100,
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "error"
+        assert result["message"] == "boom"
+        assert len(result["stdout"]) <= 100
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+        assert "stderr_truncated" not in result
+        assert "stderr_warning" not in result
+
+    def test_exception_path_stderr_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "import sys\nsys.stderr.write('e' * 1000)\nraise ValueError('boom')",
+            max_stderr_size=50,
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "error"
+        assert result["stderr_truncated"] is True
+        assert result["stderr_warning"] == "stderr truncated to 50 bytes"
+        assert "stdout_truncated" not in result
+
+    def test_timeout_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        # Worker prints, then outlives the 1s timeout (finite sleep so the
+        # background thread ends shortly after the test).
+        code = "import time\nprint('x' * 1000, flush=True)\ntime.sleep(2)\n"
+        result = execute_code(code, timeout=1, max_stdout_size=100, host="localhost", port=18811)
+        assert result["status"] == "error"
+        assert result.get("timeout") == 1
+        assert len(result["stdout"]) <= 100
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+
+    def test_no_truncation_no_keys_on_exception_path(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('short')\nraise ValueError('boom')", host="localhost", port=18811
+        )
+        assert result["status"] == "error"
+        assert "short" in result["stdout"]
+        for key in ("stdout_truncated", "stdout_warning", "stderr_truncated", "stderr_warning"):
+            assert key not in result
+
+
 class TestExecuteCodeEdgeCases:
     """Edge case tests for execute_code."""
 
