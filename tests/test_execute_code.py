@@ -270,6 +270,24 @@ class TestExecuteCode:
 
         assert result["status"] == "error"
         assert result["audit"]["blocked_reason"] == "syntax_error"
+        assert result["audit"]["dangerous_patterns"] == []
+        mock_ensure.assert_not_called()
+
+    def test_execute_syntax_error_audit_records_gate_patterns(self):
+        """A bypassed program that fails to parse still records its gate patterns."""
+        from houdini_mcp.tools import execute_code
+
+        with (
+            patch("houdini_mcp.tools.code._bypass_config_enabled", return_value=True),
+            patch("houdini_mcp.tools.code.ensure_connected", MagicMock()) as mock_ensure,
+        ):
+            result = execute_code(
+                "hou.hscript('x'\n", allow_dangerous=True, host="localhost", port=18811
+            )
+
+        assert result["status"] == "error"
+        assert result["audit"]["blocked_reason"] == "syntax_error"
+        assert any("hscript" in p for p in result["audit"]["dangerous_patterns"])
         mock_ensure.assert_not_called()
 
     def test_execute_runs_compiled_code_object(self, mock_connection):

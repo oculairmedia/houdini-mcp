@@ -424,8 +424,8 @@ def execute_code(
                 allow_dangerous=allow_dangerous,
                 allow_heavy_geometry=allow_heavy_geometry,
                 bypass_config_enabled=bypass_config,
-                dangerous_patterns=[],
-                heavy_geometry_patterns=[],
+                dangerous_patterns=dangerous_patterns,
+                heavy_geometry_patterns=heavy_geometry_patterns,
                 blocked_reason="syntax_error",
             ),
         }
