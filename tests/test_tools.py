@@ -1401,6 +1401,8 @@ class TestSceneOperations:
 
         assert result["status"] == "error"
         assert "File not found" in result["message"]
+        assert "backing up" not in result["message"]
+        assert "backup" not in result
 
     def test_new_scene_error_handling(self, mock_connection):
         """Test new_scene handles errors."""
@@ -1412,6 +1414,8 @@ class TestSceneOperations:
 
         assert result["status"] == "error"
         assert "Cannot clear scene" in result["message"]
+        assert "backing up" not in result["message"]
+        assert "backup" not in result
 
 
 class TestSerializeScene:

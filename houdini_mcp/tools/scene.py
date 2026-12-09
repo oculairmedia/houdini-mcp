@@ -246,9 +246,14 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
             raise
         else:
             # Keep the backup path: the user's unsaved work is only there now.
+            prefix = (
+                "Load failed after backing up unsaved work"
+                if backup.get("backup")
+                else "Load failed"
+            )
             return {
                 "status": "error",
-                "message": f"Load failed after backing up unsaved work: {e}",
+                "message": f"{prefix}: {e}",
                 "file_path": file_path,
                 "traceback": traceback.format_exc(),
                 **backup,
@@ -296,9 +301,14 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
         if is_connection_error(e):
             raise
         # Keep the backup path: the user's unsaved work is only there now.
+        prefix = (
+            "New scene failed after backing up unsaved work"
+            if backup.get("backup")
+            else "New scene failed"
+        )
         return {
             "status": "error",
-            "message": f"New scene failed after backing up unsaved work: {e}",
+            "message": f"{prefix}: {e}",
             "traceback": traceback.format_exc(),
             **backup,
         }
