@@ -8,7 +8,7 @@ registered for the *writing* thread, falling back to the original stream.
 
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from io import StringIO
 from typing import Any
@@ -42,6 +42,12 @@ class ThreadRoutedStream:
         if buf is not None:
             return buf.write(s)
         return self._original.write(s)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        # Must route through write(); otherwise __getattr__ would hand back the
+        # original stream's writelines and bypass the per-thread buffer.
+        for line in lines:
+            self.write(line)
 
     def flush(self) -> None:
         self._original.flush()

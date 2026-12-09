@@ -43,6 +43,48 @@ def test_foreign_thread_output_not_captured(saved_streams):
     assert err.getvalue() == "own-err\n" * 20
 
 
+def test_writelines_captured_to_right_buffers():
+    out, err = StringIO(), StringIO()
+    with capture_thread_output(out, err):
+        sys.stdout.writelines(["a\n", "b\n"])
+        sys.stderr.writelines(["err\n"])
+    assert out.getvalue() == "a\nb\n"
+    assert err.getvalue() == "err\n"
+
+
+def test_writelines_accepts_generator():
+    out, err = StringIO(), StringIO()
+    with capture_thread_output(out, err):
+        sys.stdout.writelines(f"{i}\n" for i in range(3))
+    assert out.getvalue() == "0\n1\n2\n"
+    assert err.getvalue() == ""
+
+
+def test_foreign_thread_writelines_not_captured(saved_streams):
+    """writelines from a thread without a capture must not reach another thread's buffer."""
+    out, err = StringIO(), StringIO()
+    in_capture = threading.Event()
+    foreign_done = threading.Event()
+
+    def foreign():
+        in_capture.wait(5)
+        assert sys.stdout is not saved_streams[0]
+        for _ in range(20):
+            sys.stdout.writelines(["FOREIGN-LINE\n"])
+        foreign_done.set()
+
+    t = threading.Thread(target=foreign)
+    t.start()
+    with capture_thread_output(out, err):
+        in_capture.set()
+        for _ in range(20):
+            sys.stdout.writelines(["own-line\n"])
+        assert foreign_done.wait(5)
+    t.join(5)
+    assert "FOREIGN-LINE" not in out.getvalue()
+    assert out.getvalue() == "own-line\n" * 20
+
+
 def test_direct_writes_captured_to_right_buffers():
     out, err = StringIO(), StringIO()
     with capture_thread_output(out, err):

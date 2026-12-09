@@ -358,6 +358,18 @@ class TestExecuteCode:
         assert "own" in result["stdout"]
         assert "FOREIGN-LINE" not in result["stdout"]
 
+    def test_execute_captures_writelines(self, mock_connection):
+        """sys.stdout.writelines output must land in captured stdout."""
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "import sys\nsys.stdout.writelines(['own\\n'])",
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "success"
+        assert "own" in result["stdout"]
+
     def test_execute_stdout_truncation(self, mock_connection):
         """Test stdout is truncated when exceeds limit."""
         from houdini_mcp.tools import execute_code
