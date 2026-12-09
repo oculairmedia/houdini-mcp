@@ -644,10 +644,12 @@ def set_render_settings(
 
     Returns:
         Dict with:
-        - status: "success", "partial", or "error"
+        - status: "success" or "error"
         - rop_path: Path to the ROP
         - updated: List of parameters that were updated
-        - failed: List of parameters that failed to update
+        - failed: List of parameters that were not applied, each with a
+          "name" and a "reason" (status is "error" if this is non-empty;
+          settings that did apply stay applied)
 
     Examples:
         set_render_settings("/out/karma1", {"samplesperpixel": 64, "engine": "xpu"})

@@ -863,7 +863,12 @@ def set_render_settings(
         - status: "success" or "error"
         - rop_path: Path to the ROP
         - updated: List of parameters that were updated
-        - failed: List of parameters that failed to update
+        - failed: List of parameters that were not applied, each with a
+          "name" and a "reason"
+        - message: Summary of how many settings were applied or failed
+
+        status is "error" if any setting failed; settings that did apply
+        remain applied (there is no rollback).
 
     Examples:
         set_render_settings("/out/karma1", {"samplesperpixel": 64, "engine": "xpu"})
@@ -890,8 +895,21 @@ def set_render_settings(
         except Exception as e:
             failed.append({"name": parm_name, "reason": str(e)})
 
+    if failed:
+        return {
+            "status": "error",
+            "message": (
+                f"{len(failed)} of {len(settings)} setting(s) failed on {rop_path}; "
+                f"{len(updated)} applied"
+            ),
+            "rop_path": rop_path,
+            "updated": updated,
+            "failed": failed,
+        }
+
     return {
-        "status": "success" if not failed else "partial",
+        "status": "success",
+        "message": f"Updated {len(updated)} setting(s) on {rop_path}",
         "rop_path": rop_path,
         "updated": updated,
         "failed": failed,
@@ -923,6 +941,10 @@ def create_render_node(
         - rop_path: Path to the created ROP
         - rop_type: Type of ROP created
         - settings_applied: List of settings that were applied
+        - settings_failed: List of settings that were not applied, each with a
+          "name" and a "reason" (only present when at least one failed; in
+          that case status is "error" but the ROP was still created and
+          rop_path identifies it)
 
     Examples:
         create_render_node("karma", "hero_render", {"engine": "xpu", "samplesperpixel": 64})
@@ -945,17 +967,32 @@ def create_render_node(
         }
 
     settings_applied = []
+    settings_failed = []
 
     # Apply settings if provided
     if settings:
         for parm_name, value in settings.items():
             parm = node.parm(parm_name)
-            if parm:
-                try:
-                    parm.set(value)
-                    settings_applied.append({"name": parm_name, "value": value})
-                except Exception as e:
-                    logger.warning(f"Failed to set {parm_name}: {e}")
+            if parm is None:
+                settings_failed.append({"name": parm_name, "reason": "Parameter not found"})
+                continue
+            try:
+                parm.set(value)
+                settings_applied.append({"name": parm_name, "value": value})
+            except Exception as e:
+                logger.warning(f"Failed to set {parm_name}: {e}")
+                settings_failed.append({"name": parm_name, "reason": str(e)})
+
+    if settings_failed:
+        return {
+            "status": "error",
+            "message": (f"Created {node.path()} but {len(settings_failed)} setting(s) failed"),
+            "rop_path": node.path(),
+            "rop_name": node.name(),
+            "rop_type": rop_type,
+            "settings_applied": settings_applied,
+            "settings_failed": settings_failed,
+        }
 
     return {
         "status": "success",
