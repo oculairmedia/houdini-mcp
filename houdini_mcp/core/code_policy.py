@@ -122,6 +122,12 @@ def _detect_dangerous_code(code: str) -> list[str]:
     # `from hou import hipFile` / `from hou import hscript` rebind the dangerous
     # attribute under a bare name, which the regex layer never sees.
     hou_submodules = {"hipFile": "hou.hipFile", "hscript": "hou.hscript"}
+    # Phase 1: build the alias map completely before checking any call, because
+    # ast.walk is breadth-first and a call nested in a function/if can be
+    # visited before the top-level assignment that creates its alias.
+    # Deliberate over-approximation (fail closed): an alias is treated as
+    # dangerous for the whole module, regardless of later reassignment.
+    assignments: list[tuple[list[ast.expr], ast.expr]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in dangerous_from_imports:
             for alias in node.names:
@@ -132,18 +138,40 @@ def _detect_dangerous_code(code: str) -> list[str]:
                 if alias.name in hou_submodules:
                     imported_aliases[alias.asname or alias.name] = hou_submodules[alias.name]
         elif isinstance(node, ast.Assign):
-            # `hip = hou.hipFile` / `hs = hou.hscript`: a plain attribute
-            # rebinding, which the import scan above never sees.
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Name)
-                    and isinstance(node.value, ast.Attribute)
-                    and isinstance(node.value.value, ast.Name)
-                    and node.value.value.id == "hou"
-                    and node.value.attr in hou_submodules
-                ):
-                    imported_aliases[target.id] = hou_submodules[node.value.attr]
-        elif isinstance(node, ast.Call):
+            assignments.append((node.targets, node.value))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            assignments.append(([node.target], node.value))
+
+    # `hip = hou.hipFile` / `hs = hou.hscript`: a plain attribute rebinding,
+    # which the import scan above never sees.
+    for targets, value in assignments:
+        if (
+            isinstance(value, ast.Attribute)
+            and isinstance(value.value, ast.Name)
+            and value.value.id == "hou"
+            and value.attr in hou_submodules
+        ):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    imported_aliases[target.id] = hou_submodules[value.attr]
+
+    # Propagate name-to-name assignments (`other = hip`) to a fixed point.
+    changed = True
+    while changed:
+        changed = False
+        for targets, value in assignments:
+            if isinstance(value, ast.Name) and value.id in imported_aliases:
+                for target in targets:
+                    if (
+                        isinstance(target, ast.Name)
+                        and imported_aliases.get(target.id) != imported_aliases[value.id]
+                    ):
+                        imported_aliases[target.id] = imported_aliases[value.id]
+                        changed = True
+
+    # Phase 2: check calls against the completed alias map.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in imported_aliases:
                 detected.append(
                     f"{imported_aliases[node.func.id]}() - imported dangerous operation"

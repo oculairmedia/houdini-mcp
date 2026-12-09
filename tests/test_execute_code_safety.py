@@ -140,6 +140,12 @@ class TestSceneReplacementRefused:
             "from hou import hipFile\nhipFile.load('/tmp/other.hip')",
             "from hou import hipFile as hf\nhf.setName('/tmp/x.hip')",
             "hip = hou.hipFile\nhip.load('/tmp/other.hip')",
+            # Chained aliases propagate through name-to-name assignment.
+            "hip = hou.hipFile\nother = hip\nother.load('/tmp/x.hip')",
+            "from hou import hipFile as h\ng = h\ng.setName('/tmp/x.hip')",
+            "a = hou.hipFile\nb = a\nc = b\nc.clear()",
+            # Call is visited before the alias exists: order independence.
+            "def f():\n    other.load('/x.hip')\nother = hou.hipFile",
         ],
     )
     def test_scene_replacement_detected(self, code):
@@ -155,6 +161,7 @@ class TestSceneReplacementRefused:
             "hou . hscript ( 'ls /' )",
             "from hou import hscript\nhscript('ls /')",
             "hs = hou.hscript\nhs('ls /')",
+            "hs = hou.hscript\nother = hs\nother('hipnew')",
         ],
     )
     def test_hscript_detected(self, code):
@@ -172,12 +179,32 @@ class TestSceneReplacementRefused:
             "hou.hipFile.hasUnsavedChanges()",
             # An unrelated attribute named `load` on some other object.
             "node.parm('file').load()",
+            # Chained aliases of safe operations stay allowed.
+            "hip = hou.hipFile\nother = hip\nother.save('/tmp/copy.hip')",
+            "hip = hou.hipFile\nother = hip\nprint(other.path())",
         ],
     )
     def test_scene_reads_and_saves_allowed(self, code):
         from houdini_mcp.tools import _detect_dangerous_code
 
         assert _detect_dangerous_code(code) == [], f"must not flag: {code!r}"
+
+    @pytest.mark.parametrize("policy", ["read-only", None])
+    def test_execute_code_refuses_chained_alias(self, mock_connection, policy):
+        from houdini_mcp.tools import execute_code
+
+        kwargs = {"policy": policy} if policy else {}
+        result = execute_code(
+            "hip = hou.hipFile\nother = hip\nother.load('/tmp/x.hip')",
+            host="localhost",
+            port=18811,
+            **kwargs,
+        )
+        assert result["status"] == "error"
+        # read-only reports detections under mutation_patterns, normal under
+        # dangerous_patterns.
+        patterns = result.get("dangerous_patterns", []) + result.get("mutation_patterns", [])
+        assert any("hipFile" in p for p in patterns), result
 
 
 # ---------------------------------------------------------------------------
