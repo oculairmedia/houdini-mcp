@@ -1,0 +1,163 @@
+"""Application services shared by MCP transports.
+
+The MCP server should only expose schemas and pass configured connection
+settings into this layer. Cross-tool orchestration such as optional
+summarisation, cache maintenance, and connection reports lives here.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from . import tools
+from .connection import ensure_connected, get_connection_info, is_connected, ping
+from .core.responses import apply_response_cap
+
+
+def execute_code(
+    code: str,
+    capture_diff: bool,
+    max_stdout_size: int,
+    max_stderr_size: int,
+    max_diff_nodes: int,
+    timeout: int,
+    allow_dangerous: bool,
+    allow_heavy_geometry: bool,
+    policy: str,
+    host: str,
+    port: int,
+) -> dict[str, Any]:
+    """Run a Houdini program under policy and enforce the response bound."""
+    return apply_response_cap(
+        tools.execute_code(
+            code=code,
+            capture_diff=capture_diff,
+            max_stdout_size=max_stdout_size,
+            max_stderr_size=max_stderr_size,
+            max_diff_nodes=max_diff_nodes,
+            timeout=timeout,
+            allow_dangerous=allow_dangerous,
+            allow_heavy_geometry=allow_heavy_geometry,
+            policy=policy,
+            host=host,
+            port=port,
+        )
+    )
+
+
+async def serialize_scene(
+    root_path: str,
+    include_params: bool,
+    summarize: bool,
+    host: str,
+    port: int,
+) -> dict[str, Any]:
+    """Serialize a scene and add an AI summary when requested or useful."""
+    result = tools.serialize_scene(root_path, include_params, 10, host, port)
+    if summarize or tools.should_summarize(result):
+        result = await tools.summarize_scene(result)
+    return result
+
+
+async def find_error_nodes(
+    root_path: str,
+    include_warnings: bool,
+    max_results: int,
+    summarize: bool,
+    host: str,
+    port: int,
+) -> dict[str, Any]:
+    """Find node errors, optionally summarize them, then enforce response bounds."""
+    result = tools.find_error_nodes(
+        root_path, include_warnings, max_results, host, port, _defer_cap=True
+    )
+    if summarize or result.get("error_count", 0) > 5:
+        result = await tools.summarize_errors(result)
+    return apply_response_cap(result)
+
+
+async def get_geo_summary(
+    node_path: str,
+    max_sample_points: int,
+    include_attributes: bool,
+    include_groups: bool,
+    summarize: bool,
+    host: str,
+    port: int,
+) -> dict[str, Any]:
+    """Read geometry metadata, optionally summarize it, then enforce bounds."""
+    result = tools.get_geo_summary(
+        node_path,
+        max_sample_points,
+        include_attributes,
+        include_groups,
+        host,
+        port,
+        _defer_cap=True,
+    )
+    if summarize or tools.should_summarize(result):
+        result = await tools.summarize_geometry(result)
+    return apply_response_cap(result)
+
+
+def check_connection(host: str, port: int) -> dict[str, Any]:
+    """Connect if needed and return detailed connection status."""
+    try:
+        if not is_connected():
+            ensure_connected(host, port)
+        info = get_connection_info(host, port)
+        info["status"] = "connected" if info["connected"] else "disconnected"
+        return info
+    except Exception as e:
+        return {"status": "disconnected", "host": host, "port": port, "error": str(e)}
+
+
+def ping_houdini(host: str, port: int) -> dict[str, Any]:
+    """Report whether Houdini's RPC port is reachable without changing state."""
+    reachable = ping(host, port)
+    return {
+        "status": "success" if reachable else "error",
+        "reachable": reachable,
+        "host": host,
+        "port": port,
+    }
+
+
+def manage_cache(action: str, host: str, port: int) -> dict[str, Any]:
+    """Inspect, invalidate, or warm Houdini metadata caches."""
+    if action == "stats":
+        return {"status": "success", "action": "stats", "caches": tools.get_cache_stats()}
+
+    if action == "invalidate":
+        tools.invalidate_all_caches()
+        return {
+            "status": "success",
+            "action": "invalidate",
+            "message": "All caches invalidated. Data will be refreshed on next access.",
+        }
+
+    if action == "warmup":
+        start = time.time()
+        try:
+            hou = ensure_connected(host, port)
+            tools.node_type_cache.get_all_types(hou, host, port)
+            return {
+                "status": "success",
+                "action": "warmup",
+                "message": "Caches warmed up successfully",
+                "warmup_time_ms": round((time.time() - start) * 1000, 1),
+                "caches": tools.get_cache_stats(),
+            }
+        except Exception as e:
+            return {
+                "status": "error",
+                "action": "warmup",
+                "message": f"Failed to warm up caches: {e}",
+            }
+
+    return {
+        "status": "error",
+        "action": action,
+        "message": f"Unknown action: {action}. Valid actions: stats, invalidate, warmup",
+    }
