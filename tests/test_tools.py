@@ -1221,30 +1221,61 @@ class TestSceneOperations:
         assert result["status"] == "success"
         mock_connection.hipFile.load.assert_called_once()
 
-    def test_load_scene_aborts_when_unsaved_check_fails(self, mock_connection):
-        """An RPyC timeout checking for unsaved changes must not be treated as clean."""
+    def test_load_scene_unsaved_check_connection_failure_disconnects(self, mock_connection):
+        """An RPyC timeout checking for unsaved changes is a connection failure."""
         from houdini_mcp.tools import load_scene
 
         mock_connection.hipFile.hasUnsavedChanges.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_new_scene_unsaved_check_connection_failure_disconnects(self, mock_connection):
+        from houdini_mcp.tools import new_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.clear.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_load_scene_aborts_when_unsaved_check_fails(self, mock_connection):
+        """A non-connection failure checking for unsaved changes must not be treated as clean."""
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = RuntimeError("boom")
 
         result = load_scene("/work/other.hip", host="localhost", port=18811)
 
         assert result["status"] == "error"
         assert "unsaved changes" in result["message"]
-        assert "timed out" in result["message"]
+        assert "error_type" not in result
         mock_connection.hipFile.load.assert_not_called()
         mock_connection.hipFile.save.assert_not_called()
 
     def test_new_scene_aborts_when_unsaved_check_fails(self, mock_connection):
         from houdini_mcp.tools import new_scene
 
-        mock_connection.hipFile.hasUnsavedChanges.side_effect = TimeoutError("timed out")
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = RuntimeError("boom")
 
         result = new_scene(host="localhost", port=18811)
 
         assert result["status"] == "error"
         assert "unsaved changes" in result["message"]
+        assert "error_type" not in result
         mock_connection.hipFile.clear.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
 
     def test_backup_does_not_create_directory_in_gateway(
         self, mock_connection, tmp_path, monkeypatch
@@ -1342,10 +1373,13 @@ class TestSceneOperations:
         mock_connection.hipFile.path.return_value = "/work/town.hip"
         mock_connection.hipFile.load.side_effect = ConnectionResetError("reset")
 
-        result = load_scene("/work/other.hip", host="localhost", port=18811)
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
 
         assert result["status"] == "error"
         assert result["error_type"] == "connection_error"
+        assert result["backup"].endswith(".hip")
+        mock_disconnect.assert_called_once()
 
     def test_new_scene_connection_error_after_backup_keeps_connection_handling(
         self, mock_connection, tmp_path, monkeypatch
@@ -1357,10 +1391,26 @@ class TestSceneOperations:
         mock_connection.hipFile.path.return_value = "/work/town.hip"
         mock_connection.hipFile.clear.side_effect = ConnectionResetError("reset")
 
-        result = new_scene(host="localhost", port=18811)
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
 
         assert result["status"] == "error"
         assert result["error_type"] == "connection_error"
+        assert result["backup"].endswith(".hip")
+        mock_disconnect.assert_called_once()
+
+    def test_load_scene_connection_error_on_clean_scene_has_no_backup(self, mock_connection):
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = False
+        mock_connection.hipFile.load.side_effect = ConnectionResetError("reset")
+
+        with patch("houdini_mcp.tools._common.disconnect"):
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert "backup" not in result
 
     def test_load_scene_success(self, mock_connection):
         """Test loading scene successfully."""

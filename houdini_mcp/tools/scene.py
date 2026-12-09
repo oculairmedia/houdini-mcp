@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ._common import (
+    _handle_connection_error,
     _json_safe_hou_value,
     ensure_connected,
     handle_connection_errors,
@@ -128,6 +129,8 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
             return {}
         has_unsaved = bool(check())
     except Exception as e:  # noqa: BLE001 - reported to the caller
+        if is_connection_error(e):
+            raise
         logger.error(f"Could not check for unsaved changes before {reason}: {e}")
         return {
             "error": (
@@ -243,7 +246,9 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
         if name == "LoadWarning" or name.endswith(".LoadWarning"):
             load_warnings = [str(e).split("\n\n========= Remote Traceback", 1)[0].strip()]
         elif is_connection_error(e):
-            raise
+            result = _handle_connection_error(e, "load_scene")
+            result.update(backup)
+            return result
         else:
             # Keep the backup path: the user's unsaved work is only there now.
             prefix = (
@@ -299,7 +304,9 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
         hou.hipFile.clear()
     except Exception as e:
         if is_connection_error(e):
-            raise
+            result = _handle_connection_error(e, "new_scene")
+            result.update(backup)
+            return result
         # Keep the backup path: the user's unsaved work is only there now.
         prefix = (
             "New scene failed after backing up unsaved work"
