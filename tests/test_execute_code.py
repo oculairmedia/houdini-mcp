@@ -330,6 +330,34 @@ class TestExecuteCode:
         assert result["status"] == "success"
         assert "error message" in result["stderr"]
 
+    def test_execute_ignores_other_threads_output(self, mock_connection):
+        """Output printed by another thread must not appear in captured stdout."""
+        import threading
+
+        from houdini_mcp.tools import execute_code
+
+        stop = threading.Event()
+
+        def foreign():
+            while not stop.is_set():
+                print("FOREIGN-LINE")
+                stop.wait(0.001)
+
+        t = threading.Thread(target=foreign)
+        t.start()
+        try:
+            result = execute_code(
+                "import time\nfor _ in range(30):\n    print('own')\n    time.sleep(0.005)",
+                host="localhost",
+                port=18811,
+            )
+        finally:
+            stop.set()
+            t.join(5)
+        assert result["status"] == "success"
+        assert "own" in result["stdout"]
+        assert "FOREIGN-LINE" not in result["stdout"]
+
     def test_execute_stdout_truncation(self, mock_connection):
         """Test stdout is truncated when exceeds limit."""
         from houdini_mcp.tools import execute_code

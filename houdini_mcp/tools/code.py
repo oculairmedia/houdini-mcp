@@ -30,7 +30,6 @@ import logging
 import os
 import threading
 import traceback
-from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from types import CodeType
 from typing import Any
@@ -46,6 +45,7 @@ from ._common import (
     ensure_connected,
     handle_connection_errors,
 )
+from ._thread_output import capture_thread_output
 
 logger = logging.getLogger("houdini_mcp.tools.code")
 
@@ -108,7 +108,7 @@ def _run_code_thread(
     """Execute user code, capturing stdout/stderr and any exception."""
     try:
         exec_globals = {"hou": hou, "__builtins__": builtins.__dict__}
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+        with capture_thread_output(stdout_capture, stderr_capture):
             exec(compiled, exec_globals)
     except Exception as e:  # noqa: BLE001 - surfaced to caller as an error result
         exec_exception[0] = e
