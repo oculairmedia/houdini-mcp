@@ -32,6 +32,7 @@ import threading
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from types import CodeType
 from typing import Any
 
 from ._common import (
@@ -97,7 +98,7 @@ def _resolve_undo_primitive(hou: Any) -> Any | None:
 
 
 def _run_code_thread(
-    code: str,
+    compiled: CodeType,
     hou: Any,
     stdout_capture: StringIO,
     stderr_capture: StringIO,
@@ -108,7 +109,7 @@ def _run_code_thread(
     try:
         exec_globals = {"hou": hou, "__builtins__": builtins.__dict__}
         with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-            exec(code, exec_globals)
+            exec(compiled, exec_globals)
     except Exception as e:  # noqa: BLE001 - surfaced to caller as an error result
         exec_exception[0] = e
         exec_traceback[0] = traceback.format_exc()
@@ -406,6 +407,29 @@ def execute_code(
             hashlib.sha256(code.encode("utf-8", "replace")).hexdigest(),
         )
 
+    # Compile exactly once, after every static gate has passed, so the code
+    # object that runs is the program the gates approved. Syntax errors are
+    # reported before connecting to Houdini.
+    try:
+        compiled = compile(code, "<execute_code>", "exec")
+    except SyntaxError as e:
+        return {
+            "status": "error",
+            "message": f"Syntax error: {e.msg} (line {e.lineno})",
+            "policy": policy,
+            "traceback": traceback.format_exc(),
+            "audit": _build_audit(
+                code=code,
+                policy=policy,
+                allow_dangerous=allow_dangerous,
+                allow_heavy_geometry=allow_heavy_geometry,
+                bypass_config_enabled=bypass_config,
+                dangerous_patterns=[],
+                heavy_geometry_patterns=[],
+                blocked_reason="syntax_error",
+            ),
+        }
+
     # --- Connect and prepare execution --------------------------------------
     hou = ensure_connected(host, port)
     undos = _resolve_undo_primitive(hou)
@@ -426,7 +450,7 @@ def execute_code(
             try:
                 with undos.group(_UNDO_GROUP_LABEL):
                     _run_code_thread(
-                        code,
+                        compiled,
                         hou,
                         stdout_capture,
                         stderr_capture,
@@ -439,7 +463,7 @@ def execute_code(
                     exec_traceback[0] = traceback.format_exc()
             return
         _run_code_thread(
-            code,
+            compiled,
             hou,
             stdout_capture,
             stderr_capture,

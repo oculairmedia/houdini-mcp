@@ -1,6 +1,7 @@
 """Tests for the execute_code function and related helpers."""
 
-from unittest.mock import patch
+import types
+from unittest.mock import MagicMock, patch
 
 
 class TestDetectDangerousCode:
@@ -259,6 +260,29 @@ class TestExecuteCode:
         result = execute_code("def broken(", host="localhost", port=18811)
         assert result["status"] == "error"
         assert "traceback" in result
+
+    def test_execute_syntax_error_does_not_connect(self):
+        """A syntax error is reported before any Houdini connection is made."""
+        from houdini_mcp.tools import execute_code
+
+        with patch("houdini_mcp.tools.code.ensure_connected", MagicMock()) as mock_ensure:
+            result = execute_code("def broken(", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["audit"]["blocked_reason"] == "syntax_error"
+        mock_ensure.assert_not_called()
+
+    def test_execute_runs_compiled_code_object(self, mock_connection):
+        """The worker receives the single compiled code object, not the source."""
+        from houdini_mcp.tools import execute_code
+
+        with patch("houdini_mcp.tools.code._run_code_thread", MagicMock()) as mock_run:
+            execute_code("x = 1", host="localhost", port=18811)
+
+        mock_run.assert_called_once()
+        compiled = mock_run.call_args.args[0]
+        assert isinstance(compiled, types.CodeType)
+        assert compiled.co_filename == "<execute_code>"
 
     def test_execute_runtime_error(self, mock_connection):
         """Test handling of runtime errors."""
