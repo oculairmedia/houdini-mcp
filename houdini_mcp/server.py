@@ -1362,9 +1362,14 @@ def render_node_network(
     return tools.render_node_network(node_path, fit_contents, HOUDINI_HOST, HOUDINI_PORT)
 
 
-def run_server(transport: str = "http", port: int = 3055) -> None:
-    """Run the MCP server."""
-    logger.info(f"Starting Houdini MCP Server on {transport}://0.0.0.0:{port}")
+def run_server(transport: str = "http", port: int = 3055, host: str | None = None) -> None:
+    """Run the MCP server.
+
+    The HTTP bind address is `host` if given, else the MCP_HOST environment
+    variable (read at call time) if set and non-empty, else loopback.
+    """
+    bind_host = host or os.environ.get("MCP_HOST", "").strip() or "127.0.0.1"
+    logger.info(f"Starting Houdini MCP Server on {transport}://{bind_host}:{port}")
     logger.info(f"Houdini connection target: {HOUDINI_HOST}:{HOUDINI_PORT}")
     logger.info(f"Log level: {log_level}")
 
@@ -1376,7 +1381,7 @@ def run_server(transport: str = "http", port: int = 3055) -> None:
     if transport_literal == "stdio":
         mcp.run(transport=transport_literal, show_banner=False)
     else:
-        mcp.run(transport=transport_literal, host="0.0.0.0", port=port)
+        mcp.run(transport=transport_literal, host=bind_host, port=port)
 
 
 if __name__ == "__main__":

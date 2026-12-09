@@ -12,6 +12,7 @@ services:
       - HOUDINI_HOST=${HOUDINI_HOST:-192.168.50.90}
       - HOUDINI_PORT=${HOUDINI_PORT:-18811}
       - MCP_PORT=${MCP_PORT:-3055}
+      - MCP_HOST=${MCP_HOST:-0.0.0.0}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     networks:
       - mcp-network
