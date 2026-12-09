@@ -32,21 +32,6 @@ logger = logging.getLogger("houdini_mcp.tools.cache")
 
 
 @dataclass
-class CacheEntry:
-    """A single cache entry with value and metadata."""
-
-    value: Any
-    timestamp: float
-    ttl: float  # Time-to-live in seconds
-
-    def is_expired(self) -> bool:
-        """Check if the entry has expired."""
-        if self.ttl <= 0:
-            return False  # TTL of 0 means never expire
-        return time.time() - self.timestamp > self.ttl
-
-
-@dataclass
 class CacheStats:
     """Statistics for cache performance monitoring."""
 
