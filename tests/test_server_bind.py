@@ -53,3 +53,14 @@ def test_stdio_passes_no_host(monkeypatch, run_mock):
     server.run_server(transport="stdio")
     assert run_mock.call_args.kwargs["transport"] == "stdio"
     assert "host" not in run_mock.call_args.kwargs
+    assert "middleware" not in run_mock.call_args.kwargs
+
+
+def test_http_passes_host_origin_guard(monkeypatch, run_mock):
+    monkeypatch.setenv("MCP_HOST", "0.0.0.0")
+    from houdini_mcp import server
+    from houdini_mcp.http_guard import HostOriginGuard
+
+    server.run_server()
+    middleware = run_mock.call_args.kwargs["middleware"]
+    assert [m.cls for m in middleware] == [HostOriginGuard]

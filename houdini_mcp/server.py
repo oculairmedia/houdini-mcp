@@ -5,10 +5,12 @@ import os
 from typing import Any, Literal
 
 from fastmcp import FastMCP
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import application, tools
+from .http_guard import HostOriginGuard, allowed_hosts_from_env
 
 # Configure logging
 log_level = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -1381,7 +1383,14 @@ def run_server(transport: str = "http", port: int = 3055, host: str | None = Non
     if transport_literal == "stdio":
         mcp.run(transport=transport_literal, show_banner=False)
     else:
-        mcp.run(transport=transport_literal, host=bind_host, port=port)
+        allowed = allowed_hosts_from_env(bind_host)
+        logger.info(f"Allowed Host/Origin names: {sorted(allowed)}")
+        mcp.run(
+            transport=transport_literal,
+            host=bind_host,
+            port=port,
+            middleware=[Middleware(HostOriginGuard, allowed_hosts=allowed)],
+        )
 
 
 if __name__ == "__main__":
