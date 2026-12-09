@@ -1013,8 +1013,10 @@ class TestSceneOperations:
         calls = [c[0] for c in mock_connection.hipFile.method_calls]
         assert calls.index("save") < calls.index("setName") < calls.index("load")
 
-    def test_backup_survives_setname_failure(self, mock_connection, tmp_path, monkeypatch):
-        """If the name restore fails the backup still exists and the load proceeds."""
+    def test_load_aborts_when_session_name_restore_fails(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """If the name restore fails the session points at the backup: abort, do not load."""
         from houdini_mcp.tools import load_scene
 
         monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
@@ -1024,8 +1026,84 @@ class TestSceneOperations:
 
         result = load_scene("/work/other.hip", host="localhost", port=18811)
 
-        assert result["status"] == "success"
+        assert result["status"] == "error"
+        mock_connection.hipFile.load.assert_not_called()
         assert "backup" in result
+        assert "/work/town.hip" in result["message"]
+        assert result["backup"] in result["message"]
+
+    def test_new_scene_aborts_when_session_name_restore_fails(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        mock_connection.hipFile.clear.assert_not_called()
+        assert "backup" in result
+        assert "/work/town.hip" in result["message"]
+        assert result["backup"] in result["message"]
+
+    def test_session_name_restored_when_backup_save_raises(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """Save As may rename the session before failing; the name is restored anyway."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_reports_load_warning_over_rpyc(self, mock_connection):
+        """RPyC rebuilds a remote hou.LoadWarning as a generic 'hou.LoadWarning' exception."""
+        import rpyc.core.vinegar as vinegar
+
+        from houdini_mcp.tools import load_scene
+
+        class LoadWarning(Exception):
+            pass
+
+        LoadWarning.__module__ = "hou"
+        try:
+            raise LoadWarning("Missing file: /tex/a.exr")
+        except LoadWarning as e:
+            dumped = vinegar.dump(
+                type(e),
+                e,
+                e.__traceback__,
+                include_local_traceback=False,
+                include_local_version=False,
+            )
+        rebuilt = vinegar.load(
+            dumped,
+            import_custom_exceptions=False,
+            instantiate_custom_exceptions=False,
+            instantiate_oldstyle_exceptions=False,
+        )
+        assert type(rebuilt).__name__ == "hou.LoadWarning"  # documents the premise
+        mock_connection.hipFile.load.side_effect = rebuilt
+
+        with patch("houdini_mcp.tools.scene.invalidate_all_caches") as invalidate:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert result["warnings"] == ["Missing file: /tex/a.exr"]
+        assert "Remote Traceback" not in result["warnings"][0]
+        invalidate.assert_called_once()
 
     def test_new_scene_backs_up_unsaved_work(self, mock_connection, tmp_path, monkeypatch):
         """new_scene also backs up unsaved work before clearing."""
