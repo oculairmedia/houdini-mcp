@@ -24,6 +24,36 @@ from .cache import node_type_cache
 logger = logging.getLogger("houdini_mcp.tools.nodes")
 
 
+def _input_wires(node: Any) -> list[dict[str, Any]]:
+    """Describe each wired input of ``node`` with its true source output index.
+
+    ``inputConnectors()`` returns per-input *port* descriptors, not wires, so
+    the output index read from it is wrong whenever the source SOP has more
+    than one output. ``inputConnections()`` returns the actual wires. Falls
+    back to ``inputs()`` (output index unknown, reported as 0) only when a
+    host or fake does not provide connection records.
+    """
+    try:
+        return [
+            {
+                "input_index": conn.inputIndex(),
+                "source_node": conn.inputNode().path(),
+                "source_output_index": conn.outputIndex(),
+            }
+            for conn in node.inputConnections()
+        ]
+    except Exception as e:
+        logger.debug(f"inputConnections unavailable on {node}; falling back to inputs(): {e}")
+
+    wires = []
+    for idx, input_node in enumerate(node.inputs()):
+        if input_node is not None:
+            wires.append(
+                {"input_index": idx, "source_node": input_node.path(), "source_output_index": 0}
+            )
+    return wires
+
+
 @handle_connection_errors("create_node")
 def create_node(
     node_type: str,
@@ -128,33 +158,14 @@ def get_node_info(
 
     # Add detailed input connection information if requested
     if include_input_details:
-        input_connections: list[dict[str, Any]] = []
-        node_inputs = node.inputs()
-
-        # Cache inputConnectors call OUTSIDE the loop to avoid
-        # redundant RPC calls (was previously called per input)
-        try:
-            connectors = node.inputConnectors()
-        except Exception:
-            connectors = None
-
-        for idx, input_node in enumerate(node_inputs):
-            if input_node is not None:
-                # Use cached connectors
-                source_output_idx = 0
-                if connectors is not None and idx < len(connectors):
-                    connector = connectors[idx]
-                    source_output_idx = connector[1] if len(connector) > 1 else 0
-
-                input_connections.append(
-                    {
-                        "input_index": idx,
-                        "source_node": input_node.path(),
-                        "source_output_index": source_output_idx,
-                    }
-                )
-
-        info["input_connections"] = input_connections
+        info["input_connections"] = [
+            {
+                "input_index": conn["input_index"],
+                "source_node": conn["source_node"],
+                "source_output_index": conn["source_output_index"],
+            }
+            for conn in _input_wires(node)
+        ]
 
     if include_params:
         params: dict[str, Any] = {}
@@ -504,32 +515,14 @@ def list_children(
                     }
                 else:
                     # Full mode: include input/output connection details
-                    # Build input connection details
-                    input_connections: list[dict[str, Any]] = []
-                    child_inputs = child.inputs()
-
-                    # Cache inputConnectors call OUTSIDE the loop to avoid
-                    # redundant RPC calls (was previously called per input)
-                    try:
-                        connectors = child.inputConnectors()
-                    except Exception:
-                        connectors = None
-
-                    for idx, input_node in enumerate(child_inputs):
-                        if input_node is not None:
-                            # Use cached connectors
-                            output_idx = 0
-                            if connectors is not None and idx < len(connectors):
-                                connector = connectors[idx]
-                                output_idx = connector[1] if len(connector) > 1 else 0
-
-                            input_connections.append(
-                                {
-                                    "index": idx,
-                                    "source_node": input_node.path(),
-                                    "output_index": output_idx,
-                                }
-                            )
+                    input_connections = [
+                        {
+                            "index": conn["input_index"],
+                            "source_node": conn["source_node"],
+                            "output_index": conn["source_output_index"],
+                        }
+                        for conn in _input_wires(child)
+                    ]
 
                     # Build output list
                     output_paths = [out.path() for out in child.outputs()]

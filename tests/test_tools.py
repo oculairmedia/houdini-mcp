@@ -1859,6 +1859,35 @@ class TestGetNodeInfoExtended:
         assert conn["source_node"] == "/obj/geo1/grid1"
         assert conn["source_output_index"] == 0
 
+    def test_get_node_info_reports_true_source_output_index(self, mock_connection):
+        """A wire from a multi-output SOP reports the real output index (houdini-mcp-6y7).
+
+        inputConnectors() describes ports, not wires, and used to yield a wrong
+        source_output_index whenever the source had more than one output.
+        """
+        from houdini_mcp.tools import get_node_info, list_children
+
+        geo = MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        iso = MockHouNode(path="/obj/geo1/iso1", name="iso1", node_type="iso")
+        # Noise takes its input from iso's *second* output.
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        noise.setInput(0, iso, output_index=1)
+        geo._children = [iso, noise]
+        mock_connection.add_node(geo)
+        mock_connection.add_node(iso)
+        mock_connection.add_node(noise)
+
+        result = get_node_info("/obj/geo1/noise1", include_params=False, include_input_details=True)
+        assert result["input_connections"] == [
+            {"input_index": 0, "source_node": "/obj/geo1/iso1", "source_output_index": 1}
+        ]
+
+        listed = list_children("/obj/geo1", compact=False)
+        noise_row = next(c for c in listed["children"] if c["path"] == "/obj/geo1/noise1")
+        assert noise_row["inputs"] == [
+            {"index": 0, "source_node": "/obj/geo1/iso1", "output_index": 1}
+        ]
+
     def test_get_node_info_without_input_details(self, mock_connection):
         """Test get_node_info without input details."""
         from houdini_mcp.tools import get_node_info

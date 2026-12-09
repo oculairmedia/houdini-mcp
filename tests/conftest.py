@@ -7,6 +7,32 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+class MockNodeConnection:
+    """A wired input, with the hou.NodeConnection query methods."""
+
+    def __init__(
+        self, node: "MockHouNode", input_index: int, source: "MockHouNode", output_index: int
+    ):
+        self._node = node
+        self._input_index = input_index
+        self._source = source
+        self._output_index = output_index
+
+    def inputNode(self) -> "MockHouNode":
+        """Upstream node supplying this input, as in hou.NodeConnection."""
+        return self._source
+
+    def inputIndex(self) -> int:
+        return self._input_index
+
+    def outputNode(self) -> "MockHouNode":
+        """Downstream node receiving this input."""
+        return self._node
+
+    def outputIndex(self) -> int:
+        return self._output_index
+
+
 class MockHouNode:
     """Mock Houdini node object."""
 
@@ -32,6 +58,8 @@ class MockHouNode:
         # grow-on-wire behavior; an int lets tests exercise range checks.
         self._num_inputs: int | None = num_inputs
         self._inputs: list[Any] = []
+        # input index -> source output index for each wired input.
+        self._input_output_index: dict[int, int] = {}
         self._outputs: list[Any] = []
         self._display_flag = True
         self._render_flag = True
@@ -250,10 +278,24 @@ class MockHouNode:
 
         # Set new connection
         self._inputs[input_index] = source_node
+        # Record the wire's source output index so inputConnections() can
+        # report it the way real hou.NodeConnection.outputIndex() does.
+        if source_node is None:
+            self._input_output_index.pop(input_index, None)
+        else:
+            self._input_output_index[input_index] = output_index
 
         # Update source node's outputs
         if source_node is not None and self not in source_node._outputs:
             source_node._outputs.append(self)
+
+    def inputConnections(self) -> list["MockNodeConnection"]:
+        """Wired inputs as connection records, like hou.Node.inputConnections()."""
+        return [
+            MockNodeConnection(self, idx, src, self._input_output_index.get(idx, 0))
+            for idx, src in enumerate(self._inputs)
+            if src is not None
+        ]
 
     def cookState(self) -> MagicMock:
         """Return cook state enum."""

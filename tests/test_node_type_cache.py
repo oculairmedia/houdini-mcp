@@ -55,18 +55,26 @@ SPHERE = {"category": "Sop", "name": "sphere", "description": "Sphere"}
 
 class TestFailedLoadIsNotCached:
     def test_first_load_failure_raises_and_leaves_cache_invalid(self, fresh_cache):
-        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
-            with pytest.raises(RuntimeError, match="rpc down"):
-                node_type_cache.get_all_types(hou=None)
+        with (
+            patch.object(
+                cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+            ),
+            pytest.raises(RuntimeError, match="rpc down"),
+        ):
+            node_type_cache.get_all_types(hou=None)
 
         assert node_type_cache.is_valid() is False
         assert node_type_cache._all_types == []
 
     def test_next_call_retries_after_failure(self, fresh_cache):
         # First attempt fails, second succeeds: the failure must not be sticky.
-        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
-            with pytest.raises(RuntimeError):
-                node_type_cache.get_all_types(hou=None)
+        with (
+            patch.object(
+                cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            node_type_cache.get_all_types(hou=None)
 
         with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
             result = node_type_cache.get_all_types(hou=None)
@@ -82,7 +90,9 @@ class TestStaleTableIsServedOnRefreshFailure:
 
         # Expire the cache so the next call attempts a refresh, which fails.
         node_type_cache._valid = False
-        with patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))):
+        with patch.object(
+            cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+        ):
             result = node_type_cache.get_all_types(hou=None)  # must not raise
 
         assert result == [SPHERE]
@@ -94,7 +104,9 @@ class TestListNodeTypesSurfacesFailure:
         from houdini_mcp.tools import list_node_types
 
         with (
-            patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))),
+            patch.object(
+                cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+            ),
             patch("houdini_mcp.tools.nodes.ensure_connected", return_value=object()),
         ):
             result = list_node_types(None, host="localhost", port=18811)
@@ -111,7 +123,9 @@ class TestListNodeTypesSurfacesFailure:
         node_type_cache._valid = False
 
         with (
-            patch.object(cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))),
+            patch.object(
+                cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+            ),
             patch("houdini_mcp.tools.nodes.ensure_connected", return_value=object()),
         ):
             result = list_node_types(None, host="localhost", port=18811)
