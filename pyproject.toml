@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "fastmcp>=0.1.0",
+    "fastmcp>=2.3.5",
     # rpyc MUST be 5.x - version 6.x has protocol incompatibility with Houdini's hrpyc
     "rpyc>=5.0.0,<6.0.0",
     "python-dotenv>=1.0.0",
