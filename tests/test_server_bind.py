@@ -64,3 +64,12 @@ def test_http_passes_host_origin_guard(monkeypatch, run_mock):
     server.run_server()
     middleware = run_mock.call_args.kwargs["middleware"]
     assert [m.cls for m in middleware] == [HostOriginGuard]
+
+
+def test_run_server_configures_logging(monkeypatch, run_mock):
+    from houdini_mcp import server
+
+    configure = MagicMock(return_value="INFO")
+    monkeypatch.setattr(server, "configure_logging", configure)
+    server.run_server()
+    configure.assert_called_once_with()

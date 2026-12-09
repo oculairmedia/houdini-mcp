@@ -12,13 +12,21 @@ from starlette.responses import JSONResponse
 from . import application, tools
 from .http_guard import HostOriginGuard, allowed_hosts_from_env
 
-# Configure logging
-log_level = os.getenv("LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    level=getattr(logging, log_level, logging.INFO),
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
 logger = logging.getLogger("houdini_mcp.server")
+
+
+def configure_logging(level: str | None = None) -> str:
+    """Configure root logging for a server process; returns the effective level name."""
+    name = (level or os.getenv("LOG_LEVEL") or "INFO").upper()
+    numeric = logging.getLevelName(name)
+    if not isinstance(numeric, int):
+        name, numeric = "INFO", logging.INFO
+    logging.basicConfig(
+        level=numeric,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    return name
+
 
 # Environment configuration
 HOUDINI_HOST = os.getenv("HOUDINI_HOST", "localhost")
@@ -1372,10 +1380,11 @@ def run_server(transport: str = "http", port: int = 3055, host: str | None = Non
     The HTTP bind address is `host` if given, else the MCP_HOST environment
     variable (read at call time) if set and non-empty, else loopback.
     """
+    level = configure_logging()
     bind_host = host or os.environ.get("MCP_HOST", "").strip() or "127.0.0.1"
     logger.info(f"Starting Houdini MCP Server on {transport}://{bind_host}:{port}")
     logger.info(f"Houdini connection target: {HOUDINI_HOST}:{HOUDINI_PORT}")
-    logger.info(f"Log level: {log_level}")
+    logger.info(f"Log level: {level}")
 
     # Cast transport to literal type for FastMCP
     transport_literal: Literal["stdio", "http", "sse", "streamable-http"] = "http"
