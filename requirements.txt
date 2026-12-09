@@ -1,4 +1,4 @@
-fastmcp>=2.3.5
+fastmcp>=2.10.0
 # Note: hrpyc is bundled with Houdini, not on PyPI
 # We use rpyc directly - MUST be 5.x (6.x has protocol incompatibility with Houdini)
 rpyc>=5.0.0,<6.0.0
