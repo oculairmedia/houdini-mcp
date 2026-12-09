@@ -101,3 +101,75 @@ def test_guard_skips_signature_mismatch():
         return {}
 
     assert non_finite_argument(tool, (), {"nope": math.nan}) is None
+
+
+def _nested(depth: int, leaf):
+    """Wrap ``leaf`` in ``depth`` single-element lists."""
+    for _ in range(depth):
+        leaf = [leaf]
+    return leaf
+
+
+@pytest.mark.parametrize(
+    "name,value,expected",
+    [
+        ("value", [math.nan, 0, 0], "value[0]"),
+        ("value", [[1.0, math.inf]], "value[0][1]"),
+        ("settings", {"spp": math.nan}, "settings['spp']"),
+        ("value", (1.0, -math.inf), "value[1]"),
+        ("value", [1.0, 2.0, 3.0], None),
+        ("settings", {"spp": 16, "engine": "xpu"}, None),
+        ("value", ["a", "b"], None),
+        ("value", [True, False], None),
+        # depth cap: 8 levels is still inspected, 9 is not
+        ("value", _nested(8, math.nan), "value" + "[0]" * 8),
+        ("value", _nested(9, math.nan), None),
+    ],
+    ids=[
+        "list-nan",
+        "nested-inf",
+        "dict-nan",
+        "tuple-neg-inf",
+        "finite-list",
+        "finite-dict",
+        "strings",
+        "bools",
+        "depth-8-found",
+        "depth-9-ignored",
+    ],
+)
+def test_guard_inspects_containers(name, value, expected):
+    from houdini_mcp.core.validation import non_finite_argument
+
+    def named(value=None, settings=None) -> dict:
+        return {}
+
+    assert non_finite_argument(named, (), {name: value}) == expected
+
+
+def test_set_parameter_refuses_nan_in_vector(mock_connection):
+    from unittest.mock import MagicMock, patch
+
+    from houdini_mcp.tools import set_parameter
+
+    with patch("houdini_mcp.tools.parameters.ensure_connected", MagicMock()) as ensure:
+        result = set_parameter("/obj/geo1", "t", [math.nan, 0.0, 0.0])
+
+    assert result["status"] == "error"
+    assert result["error"] == "invalid_input"
+    assert result["parameter"] == "value[0]"
+    ensure.assert_not_called()
+
+
+def test_set_render_settings_refuses_nan_in_settings(mock_connection):
+    from unittest.mock import MagicMock, patch
+
+    from houdini_mcp.tools import set_render_settings
+
+    with patch("houdini_mcp.tools.rendering.ensure_connected", MagicMock()) as ensure:
+        result = set_render_settings("/out/karma1", {"samplesperpixel": math.nan, "engine": "xpu"})
+
+    assert result["status"] == "error"
+    assert result["error"] == "invalid_input"
+    assert result["parameter"] == "settings['samplesperpixel']"
+    ensure.assert_not_called()
