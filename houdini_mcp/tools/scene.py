@@ -11,6 +11,8 @@ This module provides tools for managing Houdini scenes:
 import logging
 import os
 import time
+import traceback
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from ._common import (
     _json_safe_hou_value,
     ensure_connected,
     handle_connection_errors,
+    is_connection_error,
 )
 from .cache import invalidate_all_caches
 
@@ -99,28 +102,45 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
 
     * ``{}`` - the scene had no unsaved changes; nothing to back up.
     * ``{"backup": path}`` - a backup was written and the session name restored.
-    * ``{"error": message, "backup": path}`` - the backup was written but the session name could
-      not be restored, so the session now points at the backup; the caller must
-      abort (the message names the original and backup paths).
+    * ``{"error": message, "backup": path}`` - the backup was written but the
+      session name could not be restored, so the session now points at the
+      backup; the caller must abort (the message names the original and backup
+      paths).
+    * ``{"error": message}`` (no ``"backup"`` key) - nothing was written and
+      the caller must abort. Either the backup save failed *and* the session name
+      could not be restored (the message names both failures and the path the
+      session may now point at), or the host could not say whether there are
+      unsaved changes (e.g. an RPyC timeout), so the scene must not be replaced.
     * ``None`` - a backup was needed but could not be written; the caller must
-      abort. The session name restore was still attempted.
+      abort. The session name restore succeeded.
 
-    A hipFile that cannot report unsaved changes is treated as having none, so
-    older hosts keep working.
+    Only a hipFile that has no ``hasUnsavedChanges`` method at all is treated as
+    having nothing to save, so older hosts keep working.
 
     Deliberately not decorated with the tool error handler: that would turn a
     failure into a response dict, which callers would mistake for success.
     """
     try:
-        has_unsaved = bool(hou.hipFile.hasUnsavedChanges())
-    except Exception as e:  # noqa: BLE001 - no method on this host means nothing to save
-        logger.debug(f"hasUnsavedChanges unavailable ({e}); skipping backup")
-        return {}
+        check = getattr(hou.hipFile, "hasUnsavedChanges", None)
+        if not callable(check):
+            # Older host without the method: nothing we can detect or back up.
+            logger.debug("hasUnsavedChanges unavailable; skipping backup")
+            return {}
+        has_unsaved = bool(check())
+    except Exception as e:  # noqa: BLE001 - reported to the caller
+        logger.error(f"Could not check for unsaved changes before {reason}: {e}")
+        return {
+            "error": (
+                f"Could not determine whether the open scene has unsaved changes ({e}); "
+                f"aborted before {reason} to avoid replacing unsaved work."
+            )
+        }
 
     if not has_unsaved:
         return {}
 
     session_path: Any = None
+    backup_path: str | None = None
     try:
         session_path = hou.hipFile.path()
         current = session_path or "untitled"
@@ -129,12 +149,14 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
             stem = stem.rsplit(".", 1)[0]
         backup_dir = os.getenv("HOUDINI_MCP_BACKUP_DIR", "").strip()
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        suffix = uuid.uuid4().hex[:8]
+        # No mkdir here: this process may not be the Houdini host, and
+        # hipFile.save creates the directory (or raises) on the Houdini side.
         if backup_dir:
             target_dir = Path(backup_dir).expanduser()
-            target_dir.mkdir(parents=True, exist_ok=True)
-            backup_path = str(target_dir / f"{stem}.pre-{reason}-{stamp}.hip")
+            backup_path = str(target_dir / f"{stem}.pre-{reason}-{stamp}-{suffix}.hip")
         else:
-            backup_path = f"{current}.pre-{reason}-{stamp}.hip"
+            backup_path = f"{current}.pre-{reason}-{stamp}-{suffix}.hip"
 
         hou.hipFile.save(backup_path)
     except Exception as e:
@@ -143,6 +165,19 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
         restore_error = _restore_session_name(hou, session_path)
         if restore_error:
             logger.error(f"Also {restore_error} after the failed backup")
+            if backup_path:
+                message = (
+                    f"Backup to {backup_path} failed ({e}) and {restore_error}; the session "
+                    f"may now point at {backup_path} instead of {session_path}. "
+                    f"Aborted before {reason}."
+                )
+            else:
+                message = (
+                    f"Backup failed before a path was chosen ({e}) and {restore_error}; "
+                    f"the session name may no longer be {session_path}. "
+                    f"Aborted before {reason}."
+                )
+            return {"error": message}
         return None
 
     restore_error = _restore_session_name(hou, session_path)
@@ -186,12 +221,14 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
             "file_path": file_path,
         }
     if "error" in backup:
-        return {
+        error_result: dict[str, Any] = {
             "status": "error",
             "message": backup["error"],
-            "backup": backup["backup"],
             "file_path": file_path,
         }
+        if backup.get("backup"):
+            error_result["backup"] = backup["backup"]
+        return error_result
 
     # Houdini raises LoadWarning (it does not return a list) when a load
     # completes with warnings. Match by class name: over RPyC the class is not
@@ -205,8 +242,17 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
         # named "hou.LoadWarning", with the remote traceback appended to str(e).
         if name == "LoadWarning" or name.endswith(".LoadWarning"):
             load_warnings = [str(e).split("\n\n========= Remote Traceback", 1)[0].strip()]
-        else:
+        elif is_connection_error(e):
             raise
+        else:
+            # Keep the backup path: the user's unsaved work is only there now.
+            return {
+                "status": "error",
+                "message": f"Load failed after backing up unsaved work: {e}",
+                "file_path": file_path,
+                "traceback": traceback.format_exc(),
+                **backup,
+            }
 
     # Invalidate caches since scene context changed
     invalidate_all_caches()
@@ -239,9 +285,23 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
             "message": "Open scene has unsaved changes and the backup failed; new scene aborted.",
         }
     if "error" in backup:
-        return {"status": "error", "message": backup["error"], "backup": backup["backup"]}
+        error_result: dict[str, Any] = {"status": "error", "message": backup["error"]}
+        if backup.get("backup"):
+            error_result["backup"] = backup["backup"]
+        return error_result
 
-    hou.hipFile.clear()
+    try:
+        hou.hipFile.clear()
+    except Exception as e:
+        if is_connection_error(e):
+            raise
+        # Keep the backup path: the user's unsaved work is only there now.
+        return {
+            "status": "error",
+            "message": f"New scene failed after backing up unsaved work: {e}",
+            "traceback": traceback.format_exc(),
+            **backup,
+        }
 
     # Invalidate caches since scene context changed
     invalidate_all_caches()
