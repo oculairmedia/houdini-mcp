@@ -75,29 +75,29 @@ def test_tool_refuses_non_finite_number(func, param, bad):
 
 def test_guard_ignores_bool_and_strings():
     """bool is an int subclass but always finite; strings are not numbers."""
-    from houdini_mcp.tools._common import _non_finite_argument
+    from houdini_mcp.core.validation import non_finite_argument
 
     def tool(a: float, flag: bool = True, label: str = "x") -> dict:
         return {}
 
-    assert _non_finite_argument(tool, (), {"a": 1.0, "flag": True, "label": "x"}) is None
-    assert _non_finite_argument(tool, (), {"a": math.nan}) == "a"
+    assert non_finite_argument(tool, (), {"a": 1.0, "flag": True, "label": "x"}) is None
+    assert non_finite_argument(tool, (), {"a": math.nan}) == "a"
 
 
 def test_guard_reports_first_offender_only():
-    from houdini_mcp.tools._common import _non_finite_argument
+    from houdini_mcp.core.validation import non_finite_argument
 
     def tool(x: float, y: float) -> dict:
         return {}
 
-    assert _non_finite_argument(tool, (), {"x": math.inf, "y": math.nan}) == "x"
+    assert non_finite_argument(tool, (), {"x": math.inf, "y": math.nan}) == "x"
 
 
 def test_guard_skips_signature_mismatch():
     """A TypeError from binding is the tool's own error, not a guard verdict."""
-    from houdini_mcp.tools._common import _non_finite_argument
+    from houdini_mcp.core.validation import non_finite_argument
 
     def tool(a: float) -> dict:
         return {}
 
-    assert _non_finite_argument(tool, (), {"nope": math.nan}) is None
+    assert non_finite_argument(tool, (), {"nope": math.nan}) is None
