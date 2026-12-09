@@ -146,6 +146,10 @@ class TestSceneReplacementRefused:
             "a = hou.hipFile\nb = a\nc = b\nc.clear()",
             # Call is visited before the alias exists: order independence.
             "def f():\n    other.load('/x.hip')\nother = hou.hipFile",
+            # Rebinding must not hide an earlier classification (set-valued aliases).
+            "hip = hou.hipFile\nhs = hou.hscript\nhip.load('/tmp/x.hip')\nhip = hs",
+            "x = hou.hscript\nx = hou.hipFile\nx.load('/tmp/x.hip')",
+            "hip = hou.hipFile\nhip = None\nhip.clear()",
         ],
     )
     def test_scene_replacement_detected(self, code):
@@ -162,6 +166,7 @@ class TestSceneReplacementRefused:
             "from hou import hscript\nhscript('ls /')",
             "hs = hou.hscript\nhs('ls /')",
             "hs = hou.hscript\nother = hs\nother('hipnew')",
+            "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs\nx('hipnew')",
         ],
     )
     def test_hscript_detected(self, code):
@@ -182,12 +187,29 @@ class TestSceneReplacementRefused:
             # Chained aliases of safe operations stay allowed.
             "hip = hou.hipFile\nother = hip\nother.save('/tmp/copy.hip')",
             "hip = hou.hipFile\nother = hip\nprint(other.path())",
+            "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs\nprint(x.path())",
         ],
     )
     def test_scene_reads_and_saves_allowed(self, code):
         from houdini_mcp.tools import _detect_dangerous_code
 
         assert _detect_dangerous_code(code) == [], f"must not flag: {code!r}"
+
+    def test_conflicting_alias_rebinding_terminates(self):
+        """`x = hip; x = hs` used to flip x forever and hang the scan."""
+        import threading
+
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        code = "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs"
+        result: list[list[str]] = []
+        thread = threading.Thread(
+            target=lambda: result.append(_detect_dangerous_code(code)), daemon=True
+        )
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "alias propagation did not terminate"
+        assert result == [[]]
 
     @pytest.mark.parametrize("policy", ["read-only", None])
     def test_execute_code_refuses_chained_alias(self, mock_connection, policy):

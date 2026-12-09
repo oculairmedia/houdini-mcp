@@ -118,7 +118,7 @@ def _detect_dangerous_code(code: str) -> list[str]:
         "socket": {"socket", "create_connection"},
         "ftplib": {"FTP", "FTP_TLS"},
     }
-    imported_aliases: dict[str, str] = {}
+    imported_aliases: dict[str, set[str]] = {}
     # `from hou import hipFile` / `from hou import hscript` rebind the dangerous
     # attribute under a bare name, which the regex layer never sees.
     hou_submodules = {"hipFile": "hou.hipFile", "hscript": "hou.hscript"}
@@ -126,17 +126,24 @@ def _detect_dangerous_code(code: str) -> list[str]:
     # ast.walk is breadth-first and a call nested in a function/if can be
     # visited before the top-level assignment that creates its alias.
     # Deliberate over-approximation (fail closed): an alias is treated as
-    # dangerous for the whole module, regardless of later reassignment.
+    # dangerous for the whole module, regardless of later reassignment. A name
+    # carries every classification it ever receives (fail closed): the map is
+    # set-valued and only ever grows, so rebinding can never hide an earlier
+    # classification and propagation cannot oscillate.
     assignments: list[tuple[list[ast.expr], ast.expr]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in dangerous_from_imports:
             for alias in node.names:
                 if alias.name in dangerous_from_imports[node.module]:
-                    imported_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                    imported_aliases.setdefault(alias.asname or alias.name, set()).add(
+                        f"{node.module}.{alias.name}"
+                    )
         elif isinstance(node, ast.ImportFrom) and node.module == "hou":
             for alias in node.names:
                 if alias.name in hou_submodules:
-                    imported_aliases[alias.asname or alias.name] = hou_submodules[alias.name]
+                    imported_aliases.setdefault(alias.asname or alias.name, set()).add(
+                        hou_submodules[alias.name]
+                    )
         elif isinstance(node, ast.Assign):
             assignments.append((node.targets, node.value))
         elif isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -153,35 +160,39 @@ def _detect_dangerous_code(code: str) -> list[str]:
         ):
             for target in targets:
                 if isinstance(target, ast.Name):
-                    imported_aliases[target.id] = hou_submodules[value.attr]
+                    imported_aliases.setdefault(target.id, set()).add(hou_submodules[value.attr])
 
     # Propagate name-to-name assignments (`other = hip`) to a fixed point.
+    # Union-only over a finite set of classifications, so it is monotone and
+    # terminates. The pass cap is belt and braces: it can never be reached with
+    # union semantics, but a scanner must never be able to hang a request.
+    max_passes = len(assignments) + 1
     changed = True
-    while changed:
+    passes = 0
+    while changed and passes < max_passes:
         changed = False
+        passes += 1
         for targets, value in assignments:
             if isinstance(value, ast.Name) and value.id in imported_aliases:
                 for target in targets:
-                    if (
-                        isinstance(target, ast.Name)
-                        and imported_aliases.get(target.id) != imported_aliases[value.id]
-                    ):
-                        imported_aliases[target.id] = imported_aliases[value.id]
-                        changed = True
+                    if isinstance(target, ast.Name):
+                        target_set = imported_aliases.setdefault(target.id, set())
+                        before = len(target_set)
+                        target_set |= imported_aliases[value.id]
+                        changed |= len(target_set) != before
 
     # Phase 2: check calls against the completed alias map.
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id in imported_aliases:
-                detected.append(
-                    f"{imported_aliases[node.func.id]}() - imported dangerous operation"
-                )
+                for classification in sorted(imported_aliases[node.func.id]):
+                    detected.append(f"{classification}() - imported dangerous operation")
             # `hip = hou.hipFile` then `hip.load(...)`: attribute rebinding.
             elif (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"load", "setName", "clear"}
                 and isinstance(node.func.value, ast.Name)
-                and imported_aliases.get(node.func.value.id) == "hou.hipFile"
+                and "hou.hipFile" in imported_aliases.get(node.func.value.id, ())
             ):
                 detected.append(f"hou.hipFile.{node.func.attr}() - imported scene replacement")
             elif (
