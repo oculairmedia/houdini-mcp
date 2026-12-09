@@ -76,14 +76,17 @@ def save_scene(
     return {"status": "success", "message": "Scene saved", "file_path": saved_path}
 
 
-@handle_connection_errors("load_scene")
 def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
     """Write a backup of the open scene before it is replaced or cleared.
 
     Returns a ``{"backup": path}`` dict when a backup was written, an empty
     dict when the scene had no unsaved changes, or ``None`` when a backup was
-    needed but failed (the caller must abort). A hipFile that cannot report
-    unsaved changes is treated as having none, so older hosts keep working.
+    needed but could not be prepared or written (the caller must abort). A
+    hipFile that cannot report unsaved changes is treated as having none, so
+    older hosts keep working.
+
+    Deliberately not decorated with the tool error handler: that would turn a
+    failure into a response dict, which callers would mistake for success.
     """
     try:
         has_unsaved = bool(hou.hipFile.hasUnsavedChanges())
@@ -94,25 +97,33 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
     if not has_unsaved:
         return {}
 
-    current = hou.hipFile.path() or "untitled"
-    stem = current.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "untitled"
-    if stem.lower().endswith((".hip", ".hiplc", ".hipnc")):
-        stem = stem.rsplit(".", 1)[0]
-    backup_dir = os.getenv("HOUDINI_MCP_BACKUP_DIR", "").strip()
-    if backup_dir:
-        Path(backup_dir).expanduser().mkdir(parents=True, exist_ok=True)
-        backup_path = str(
-            Path(backup_dir).expanduser()
-            / f"{stem}.pre-{reason}-{time.strftime('%Y%m%d-%H%M%S')}.hip"
-        )
-    else:
-        backup_path = f"{current}.pre-{reason}-{time.strftime('%Y%m%d-%H%M%S')}.hip"
-
     try:
+        session_path = hou.hipFile.path()
+        current = session_path or "untitled"
+        stem = current.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "untitled"
+        if stem.lower().endswith((".hip", ".hiplc", ".hipnc")):
+            stem = stem.rsplit(".", 1)[0]
+        backup_dir = os.getenv("HOUDINI_MCP_BACKUP_DIR", "").strip()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        if backup_dir:
+            target_dir = Path(backup_dir).expanduser()
+            target_dir.mkdir(parents=True, exist_ok=True)
+            backup_path = str(target_dir / f"{stem}.pre-{reason}-{stamp}.hip")
+        else:
+            backup_path = f"{current}.pre-{reason}-{stamp}.hip"
+
         hou.hipFile.save(backup_path)
     except Exception as e:
         logger.error(f"Backup before {reason} failed: {e}")
         return None
+
+    # Saving to a new path acts like Save As; put the session name back so a
+    # later save_scene() does not write over the backup file.
+    if isinstance(session_path, str) and session_path:
+        try:
+            hou.hipFile.setName(session_path)
+        except Exception as e:  # noqa: BLE001 - the backup exists; only the name restore failed
+            logger.warning(f"Could not restore session name {session_path!r} after backup: {e}")
 
     logger.info(f"Backed up unsaved scene to {backup_path} before {reason}")
     return {"backup": backup_path}
@@ -143,7 +154,17 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
             "file_path": file_path,
         }
 
-    warnings = hou.hipFile.load(file_path)
+    # Houdini raises LoadWarning (it does not return a list) when a load
+    # completes with warnings. Match by class name: over RPyC the class is not
+    # reliably importable as an attribute.
+    load_warnings: list[str] = []
+    try:
+        hou.hipFile.load(file_path)
+    except Exception as e:
+        if type(e).__name__ == "LoadWarning":
+            load_warnings = [str(e)]
+        else:
+            raise
 
     # Invalidate caches since scene context changed
     invalidate_all_caches()
@@ -154,8 +175,8 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
         "file_path": file_path,
         **backup,
     }
-    if warnings:
-        result["warnings"] = [str(w) for w in warnings]
+    if load_warnings:
+        result["warnings"] = load_warnings
     return result
 
 

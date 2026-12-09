@@ -950,15 +950,82 @@ class TestSceneOperations:
         mock_connection.hipFile.load.assert_not_called()
 
     def test_load_scene_reports_houdini_warnings(self, mock_connection):
-        """Warnings raised by Houdini during load are surfaced (houdini-mcp-onu)."""
+        """hou.hipFile.load raises LoadWarning on a completed load with warnings."""
         from houdini_mcp.tools import load_scene
 
-        mock_connection.hipFile.load.return_value = ["Missing file: /tex/a.exr", "Bad parm"]
+        class LoadWarning(Exception):
+            pass
+
+        mock_connection.hipFile.load.side_effect = LoadWarning("Missing file: /tex/a.exr")
+
+        with patch("houdini_mcp.tools.scene.invalidate_all_caches") as invalidate:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert result["warnings"] == ["Missing file: /tex/a.exr"]
+        invalidate.assert_called_once()
+
+    def test_load_scene_aborts_when_backup_dir_unusable(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A backup directory that cannot be created aborts the load, not skips the backup."""
+        from houdini_mcp.tools import load_scene
+
+        blocker = tmp_path / "f.txt"
+        blocker.write_text("not a directory")
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(blocker))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_new_scene_aborts_when_backup_dir_unusable(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        blocker = tmp_path / "f.txt"
+        blocker.write_text("not a directory")
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(blocker))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.clear.assert_not_called()
+
+    def test_backup_restores_session_name(self, mock_connection, tmp_path, monkeypatch):
+        """Saving the backup must not leave the session pointing at the backup file."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
 
         result = load_scene("/work/other.hip", host="localhost", port=18811)
 
         assert result["status"] == "success"
-        assert result["warnings"] == ["Missing file: /tex/a.exr", "Bad parm"]
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        calls = [c[0] for c in mock_connection.hipFile.method_calls]
+        assert calls.index("save") < calls.index("setName") < calls.index("load")
+
+    def test_backup_survives_setname_failure(self, mock_connection, tmp_path, monkeypatch):
+        """If the name restore fails the backup still exists and the load proceeds."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert "backup" in result
 
     def test_new_scene_backs_up_unsaved_work(self, mock_connection, tmp_path, monkeypatch):
         """new_scene also backs up unsaved work before clearing."""
