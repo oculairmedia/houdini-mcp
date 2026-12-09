@@ -39,6 +39,32 @@ def test_core_has_no_transport_or_houdini_dependencies():
     assert violations == []
 
 
+def test_adapters_do_not_depend_on_mcp_or_tool_modules():
+    adapters = CORE.parent / "adapters"
+    forbidden_roots = {"fastmcp", "starlette"}
+    violations: list[str] = []
+    for path in sorted(adapters.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level and node.module and node.module.startswith(("tools", "server")):
+                    names = [f"houdini_mcp.{node.module}"]
+                elif node.level:
+                    names = []
+                else:
+                    names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                if name.split(".", 1)[0] in forbidden_roots or name.startswith(
+                    ("houdini_mcp.server", "houdini_mcp.tools")
+                ):
+                    violations.append(f"{path.relative_to(adapters.parent)} imports {name}")
+    assert violations == []
+
+
 def test_core_modules_are_importable_without_tools_package():
     import houdini_mcp.core.code_policy as code_policy
     import houdini_mcp.core.responses as responses

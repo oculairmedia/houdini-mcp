@@ -290,7 +290,7 @@ class NodeTypeCache(BaseCache):
 
         Runs entirely on Houdini side to avoid per-type RPC calls.
         """
-        from .hscript import HscriptBatch
+        from ..adapters.hscript_batch import HscriptBatch
 
         batch = HscriptBatch(hou)
 
