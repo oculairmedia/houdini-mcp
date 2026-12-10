@@ -455,8 +455,8 @@ def apply_response_cap(
                 try:
                     test_minimal = dict(minimal)
                     test_minimal[field] = data[field]
-                    test_json = json.dumps(test_minimal, ensure_ascii=False)
-                    if len(test_json.encode("utf-8")) <= max_bytes:
+                    _set_final_serialized_size(test_minimal)
+                    if _serialized_size(test_minimal) <= max_bytes:
                         minimal[field] = data[field]
                 except Exception:
                     pass
@@ -476,8 +476,10 @@ def apply_response_cap(
             try:
                 test_minimal = dict(minimal)
                 test_minimal[extra_key] = extra_value
-                test_json = json.dumps(test_minimal, ensure_ascii=False)
-                return len(test_json.encode("utf-8")) <= max_bytes
+                # Measure with the final size metadata, exactly as the result
+                # will be serialized, so a passing candidate cannot overflow.
+                _set_final_serialized_size(test_minimal)
+                return _serialized_size(test_minimal) <= max_bytes
             except Exception:
                 return False
 
@@ -497,16 +499,25 @@ def apply_response_cap(
                 minimal[f"{stream}_warning"] = warning
 
         # Add exact final size metadata for the minimal fallback too. If that
-        # metadata crosses the cap, drop optional essentials from the end until
-        # the final object itself fits (a long error message is the common case).
+        # metadata crosses the cap, shed in order of least value: stream warning
+        # text first (the {stream}_truncated flags stay), then optional
+        # essentials from the end, then the message, and only as a last resort
+        # the truncation flags themselves.
         _set_final_serialized_size(minimal)
         while _serialized_size(minimal) > max_bytes:
+            warnings = [key for key in ("stderr_warning", "stdout_warning") if key in minimal]
             optional = [key for key in essential_fields if key in minimal and key != "status"]
-            if not optional:
-                minimal.pop("message", None)
-                _set_final_serialized_size(minimal)
+            flags = [key for key in ("stderr_truncated", "stdout_truncated") if key in minimal]
+            if warnings:
+                minimal.pop(warnings[0])
+            elif optional:
+                minimal.pop(optional[-1])
+            elif "message" in minimal:
+                minimal.pop("message")
+            elif flags:
+                minimal.pop(flags[0])
+            else:
                 break
-            minimal.pop(optional[-1], None)
             _set_final_serialized_size(minimal)
 
         return minimal

@@ -6,6 +6,8 @@ detail/compact modes, and hard size caps with multibyte-safe JSON truncation.
 
 import json
 
+import pytest
+
 
 class TestResponsePagination:
     """Test pagination with limit/cursor/offset controls."""
@@ -291,6 +293,35 @@ class TestPropertyBasedBounds:
                 # Must parse without errors
                 reparsed = json.loads(result_json)
                 assert isinstance(reparsed, dict)
+
+
+class TestMinimalFallbackCap:
+    """The minimal fallback must count its own final size metadata."""
+
+    def test_nul_streams_with_empty_message_fit_tight_cap(self):
+        from houdini_mcp.core.responses import apply_response_cap
+
+        data = {"status": "error", "stdout": "\0" * 1000, "stderr": "\0" * 1000, "message": ""}
+        result = apply_response_cap(data, max_bytes=250)
+
+        assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 250
+        assert result["stdout_truncated"] is True
+        assert result["stderr_truncated"] is True
+
+    @pytest.mark.parametrize("fill", ["a", "\0", "é", "😀"], ids=["ascii", "nul", "latin", "emoji"])
+    def test_cap_holds_across_sweep(self, fill):
+        from houdini_mcp.core.responses import apply_response_cap
+
+        for max_bytes in range(150, 1200, 7):
+            data = {
+                "status": "error",
+                "stdout": fill * 1000,
+                "stderr": fill * 1000,
+                "message": "m" * 3000,
+            }
+            result = apply_response_cap(data, max_bytes=max_bytes)
+            size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            assert size <= max_bytes, f"{size} > {max_bytes} for fill {fill!r}"
 
 
 class TestPerformanceAndSize:
@@ -768,7 +799,9 @@ class TestGenericPayloadPreservation:
                 "stderr": "oops",
                 "message": "m" * 5000,
             },
-            max_bytes=210,
+            # Both flags (with the final size metadata) fit in 223 bytes; a
+            # warning needs ~50 more.
+            max_bytes=230,
         )
         assert result["stdout_truncated"] is True
         assert result["stderr_truncated"] is True
@@ -776,7 +809,7 @@ class TestGenericPayloadPreservation:
         assert "stderr_warning" not in result
         assert "stdout" not in result
         assert "stderr" not in result
-        assert _json_size(result) <= 210
+        assert _json_size(result) <= 230
 
     def test_minimal_fallback_adds_no_stream_keys_without_streams(self):
         from houdini_mcp.tools._common import apply_response_cap
