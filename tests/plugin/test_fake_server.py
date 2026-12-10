@@ -50,13 +50,26 @@ def test_port_can_be_rebound_after_close() -> None:
     server = _make()
     port = server.bound_port
     server.start()
-    server.close()
 
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # While the server is live the port must be genuinely held. Bind without
+    # SO_REUSEADDR so the live listener reliably blocks the probe.
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         try:
-            probe.bind(("127.0.0.1", port))
-        except OSError as exc:  # pragma: no cover - OS-dependent
-            pytest.skip(f"OS still holds port {port} after close: {exc}")
+            held.bind(("127.0.0.1", port))
+        except OSError:
+            pass
+        else:
+            pytest.fail(f"probe bound to port {port} while the server was still listening")
+    finally:
+        held.close()
+
+    server.close()
+
+    # After close() the port must be rebindable; a bind error is a failure.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
     finally:
         probe.close()
