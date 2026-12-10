@@ -73,3 +73,17 @@ def test_port_can_be_rebound_after_close() -> None:
         probe.bind(("127.0.0.1", port))
     finally:
         probe.close()
+
+
+def test_close_closes_the_socket_descriptor() -> None:
+    server = _make()
+    server.start()
+    sock = server._sock
+    assert sock is not None
+    assert sock.fileno() != -1
+
+    server.close()
+
+    # shutdown() alone can free the port while leaking the descriptor.
+    assert sock.fileno() == -1
+    assert server._sock is None
