@@ -360,25 +360,23 @@ print(json.dumps(result))
         by_category: dict[str, list[dict[str, str]]] = {}
         categories: list[str] = []
 
-        try:
-            for cat_name, cat in hou.nodeTypeCategories().items():
-                categories.append(cat_name)
-                cat_types: list[dict[str, str]] = []
+        # Listing failures (categories or a category's node types) propagate: a
+        # partial table must not be installed as if it were a complete refresh.
+        for cat_name, cat in hou.nodeTypeCategories().items():
+            categories.append(cat_name)
+            cat_types: list[dict[str, str]] = []
 
-                for type_name, type_obj in cat.nodeTypes().items():
-                    try:
-                        desc = type_obj.description()
-                    except Exception:
-                        desc = ""
+            for type_name, type_obj in cat.nodeTypes().items():
+                try:
+                    desc = type_obj.description()
+                except Exception:
+                    desc = ""
 
-                    entry = {"category": cat_name, "name": type_name, "description": desc}
-                    all_types.append(entry)
-                    cat_types.append(entry)
+                entry = {"category": cat_name, "name": type_name, "description": desc}
+                all_types.append(entry)
+                cat_types.append(entry)
 
-                by_category[cat_name.lower()] = cat_types
-
-        except Exception as e:
-            logger.warning(f"Standard population failed: {e}")
+            by_category[cat_name.lower()] = cat_types
 
         return all_types, by_category, categories
 

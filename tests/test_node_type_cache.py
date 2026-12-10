@@ -193,3 +193,84 @@ class TestListNodeTypesSurfacesFailure:
         assert result["status"] == "success"
         assert result["count"] == 1
         assert result["node_types"][0]["name"] == "sphere"
+
+
+class _FakeType:
+    def __init__(self, description: str | Exception):
+        self._description = description
+
+    def description(self) -> str:
+        if isinstance(self._description, Exception):
+            raise self._description
+        return self._description
+
+
+class _FakeCategory:
+    def __init__(self, types: dict[str, _FakeType] | Exception):
+        self._types = types
+
+    def nodeTypes(self) -> dict[str, _FakeType]:  # noqa: N802 - mirrors hou API
+        if isinstance(self._types, Exception):
+            raise self._types
+        return self._types
+
+
+class _FakeHou:
+    def __init__(self, categories: dict[str, _FakeCategory]):
+        self._categories = categories
+
+    def nodeTypeCategories(self) -> dict[str, _FakeCategory]:  # noqa: N802 - mirrors hou API
+        return self._categories
+
+
+def _partial_failure_hou() -> _FakeHou:
+    return _FakeHou(
+        {
+            "Object": _FakeCategory({"geo": _FakeType("Geometry")}),
+            "Sop": _FakeCategory(RuntimeError("rpc lost")),
+        }
+    )
+
+
+class TestPartialStandardPopulationIsAFailedRefresh:
+    def test_partial_load_keeps_the_previous_table_and_stays_stale(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+        node_type_cache.invalidate()
+
+        with patch.object(cache_module.NodeTypeCache, "_populate_fast", return_value=([], {}, [])):
+            result = node_type_cache.get_all_types(hou=_partial_failure_hou())
+
+        assert result == [SPHERE]
+        assert node_type_cache.is_stale() is True
+        assert "rpc lost" in (node_type_cache.last_refresh_error or "")
+        assert node_type_cache._all_types == [SPHERE]
+
+    def test_partial_load_with_no_previous_table_raises(self, fresh_cache):
+        with (
+            patch.object(cache_module.NodeTypeCache, "_populate_fast", return_value=([], {}, [])),
+            pytest.raises(RuntimeError, match="rpc lost"),
+        ):
+            node_type_cache.get_all_types(hou=_partial_failure_hou())
+
+        assert node_type_cache.is_valid() is False
+
+    def test_missing_description_is_tolerated(self, fresh_cache):
+        hou = _FakeHou(
+            {
+                "Sop": _FakeCategory(
+                    {
+                        "sphere": _FakeType(RuntimeError("no description")),
+                        "box": _FakeType("Box"),
+                    }
+                )
+            }
+        )
+
+        with patch.object(cache_module.NodeTypeCache, "_populate_fast", return_value=([], {}, [])):
+            result = node_type_cache.get_all_types(hou=hou)
+
+        assert {"category": "Sop", "name": "sphere", "description": ""} in result
+        assert {"category": "Sop", "name": "box", "description": "Box"} in result
+        assert node_type_cache.is_valid() is True
+        assert node_type_cache.is_stale() is False
