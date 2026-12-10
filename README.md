@@ -75,6 +75,8 @@ The Houdini plugin runs the MCP server directly inside Houdini, using stdio tran
    cp houdini_plugin/houdini_mcp.json ~/houdini20.5/packages/
    ```
 
+   The descriptor must sit next to the `houdini_mcp` folder (not inside it), because Houdini resolves `$HOUDINI_PACKAGE_PATH` to the folder containing the .json.
+
 3. Install FastMCP in Houdini's Python:
    ```bash
    # Windows (from Houdini's Python)
