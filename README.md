@@ -182,7 +182,18 @@ Environment variables:
 | `HOUDINI_PORT` | `18811` | hrpyc server port |
 | `MCP_PORT` | `3055` | MCP server HTTP port |
 | `MCP_TRANSPORT` | `http` | Transport type (http, stdio, sse) |
+| `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |
+| `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra Host/Origin names to accept (loopback and `MCP_HOST` always allowed) |
 | `LOG_LEVEL` | `INFO` | Logging level |
+| `HOUDINI_MCP_ALLOW_BYPASS` | `false` | Server-side half of the safety-rail bypass opt-in (`1`, `true`, `yes`, `on` enable); requests must also opt in |
+| `HOUDINI_MCP_BACKUP_DIR` | empty (next to the scene) | Directory for scene backups; empty puts the backup beside the scene file |
+| `CLAUDE_PROXY_URL` | `http://localhost:8082` | Claude proxy endpoint used for summarization |
+| `SUMMARIZATION_MODEL` | `claude-3-5-haiku-latest` | Model used to summarize large results |
+| `SUMMARIZATION_ENABLED` | `true` | Enable automatic summarization of large results |
+| `AUTO_SUMMARIZE_THRESHOLD` | `5000` | Result size above which summarization triggers |
+| `TARGET_SUMMARY_TOKENS` | `500` | Target length of generated summaries (tokens) |
+
+The Houdini plugin's `HOUDINI_RPC_*` settings are documented in [docs/remote-listener.md](docs/remote-listener.md).
 
 ## Tool Categories (43 Tools)
 
