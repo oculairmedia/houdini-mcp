@@ -1272,6 +1272,7 @@ class TestSceneOperations:
         assert result["session_path"] == "/work/town.hip"
         assert "attempted_backup_path" in result
         assert "backup" not in result
+        assert "timed out" in result["save_error"]
 
     def test_new_scene_backup_save_connection_failure_disconnects(
         self, mock_connection, tmp_path, monkeypatch
@@ -1292,6 +1293,33 @@ class TestSceneOperations:
         mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
         mock_connection.hipFile.clear.assert_not_called()
         assert "attempted_backup_path" in result
+        assert "timed out" in result["save_error"]
+
+    @pytest.mark.parametrize("tool_name", ["load_scene", "new_scene"])
+    def test_save_error_reported_when_name_restore_times_out(
+        self, mock_connection, tmp_path, monkeypatch, tool_name
+    ):
+        """A non-connection save failure followed by a restore timeout keeps the save error."""
+        from houdini_mcp import tools
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = PermissionError("disk denied")
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            if tool_name == "load_scene":
+                result = tools.load_scene("/work/other.hip", host="localhost", port=18811)
+            else:
+                result = tools.new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert "disk denied" in result["save_error"]
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+        mock_connection.hipFile.clear.assert_not_called()
 
     def test_load_scene_name_restore_connection_failure_disconnects(
         self, mock_connection, tmp_path, monkeypatch

@@ -92,6 +92,9 @@ class BackupConnectionError(Exception):
         session_path: The session's original path.
         restore_error: A connection exception from the name restore, if any.
         backup_written: ``True`` when the backup file was saved successfully.
+        save_error: ``str`` of the save exception when the backup save failed
+            (even if the reported ``original`` is the restore's connection error),
+            otherwise ``None``.
     """
 
     def __init__(
@@ -101,6 +104,7 @@ class BackupConnectionError(Exception):
         session_path: Any,
         restore_error: Exception | None,
         backup_written: bool = False,
+        save_error: str | None = None,
     ) -> None:
         super().__init__(str(original))
         self.original = original
@@ -108,6 +112,7 @@ class BackupConnectionError(Exception):
         self.session_path = session_path
         self.restore_error = restore_error
         self.backup_written = backup_written
+        self.save_error = save_error
 
 
 def _restore_session_name(hou: Any, session_path: Any) -> str | None:
@@ -226,7 +231,7 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
             original = e if is_connection_error(e) else restore_conn_exc
             assert original is not None
             raise BackupConnectionError(
-                original, backup_path, session_path, restore_conn_exc
+                original, backup_path, session_path, restore_conn_exc, save_error=str(e)
             ) from e
         if restore_error:
             logger.error(f"Also {restore_error} after the failed backup")
@@ -284,7 +289,10 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
     try:
         backup = _backup_if_unsaved(hou, "load")
     except BackupConnectionError as bce:
-        return _connection_error_response(bce, "load_scene")
+        result = _connection_error_response(bce, "load_scene")
+        if bce.save_error is not None:
+            result["save_error"] = bce.save_error
+        return result
     if backup is None:
         return {
             "status": "error",
@@ -359,7 +367,10 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
     try:
         backup = _backup_if_unsaved(hou, "clear")
     except BackupConnectionError as bce:
-        return _connection_error_response(bce, "new_scene")
+        result = _connection_error_response(bce, "new_scene")
+        if bce.save_error is not None:
+            result["save_error"] = bce.save_error
+        return result
     if backup is None:
         return {
             "status": "error",
