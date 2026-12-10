@@ -461,20 +461,40 @@ def apply_response_cap(
                 except Exception:
                     pass
 
-        # Keep the cheap per-stream truncation booleans (never the stream text)
-        # so even the smallest response says which streams were cut.
-        for stream in _STREAM_FIELDS:
-            key = f"{stream}_truncated"
-            # True if the tool already cut the stream or the cap just did.
-            if result.get(key) is True or data.get(key) is True:
-                try:
-                    test_minimal = dict(minimal)
-                    test_minimal[key] = True
-                    test_json = json.dumps(test_minimal, ensure_ascii=False)
-                    if len(test_json.encode("utf-8")) <= max_bytes:
-                        minimal[key] = True
-                except Exception:
-                    pass
+        # The minimal fallback never keeps stream text, so any stream that had
+        # content was cut. Flag those streams (and any the tool or cap already
+        # flagged) so even the smallest response says which streams are missing.
+        cut_streams = [
+            stream
+            for stream in _STREAM_FIELDS
+            if result.get(f"{stream}_truncated") is True
+            or data.get(f"{stream}_truncated") is True
+            or data.get(stream)
+        ]
+
+        def _fits_with(extra_key: str, extra_value: Any) -> bool:
+            try:
+                test_minimal = dict(minimal)
+                test_minimal[extra_key] = extra_value
+                test_json = json.dumps(test_minimal, ensure_ascii=False)
+                return len(test_json.encode("utf-8")) <= max_bytes
+            except Exception:
+                return False
+
+        # Booleans first for every stream, so a tight budget keeps both flags
+        # before any bytes are spent on warning text.
+        flagged_streams = []
+        for stream in cut_streams:
+            if _fits_with(f"{stream}_truncated", True):
+                minimal[f"{stream}_truncated"] = True
+                flagged_streams.append(stream)
+
+        for stream in flagged_streams:
+            warning = result.get(f"{stream}_warning") or data.get(f"{stream}_warning")
+            if not warning:
+                warning = f"{stream} omitted by response cap"
+            if _fits_with(f"{stream}_warning", warning):
+                minimal[f"{stream}_warning"] = warning
 
         # Add exact final size metadata for the minimal fallback too. If that
         # metadata crosses the cap, drop optional essentials from the end until

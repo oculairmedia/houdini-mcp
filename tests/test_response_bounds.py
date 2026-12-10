@@ -725,6 +725,73 @@ class TestGenericPayloadPreservation:
         assert result["stdout_truncated"] is True
         assert _json_size(result) <= 1000
 
+    def test_minimal_fallback_flags_dropped_stream_with_warning(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {"status": "error", "stdout": "hello", "message": "m" * 5000},
+            max_bytes=1000,
+        )
+        assert result["_truncated"] is True
+        assert "stdout" not in result
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout omitted by response cap"
+        assert _json_size(result) <= 1000
+
+    def test_minimal_fallback_keeps_existing_stream_warning(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {
+                "status": "success",
+                "stdout": "x" * 100,
+                "stdout_truncated": True,
+                "stdout_warning": "stdout truncated to 100 bytes",
+                "blob": "z" * 40000,
+                "message": "m" * 40000,
+            },
+            max_bytes=1000,
+        )
+        assert result["_truncated"] is True
+        assert "stdout" not in result
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+        assert _json_size(result) <= 1000
+
+    def test_minimal_fallback_tight_budget_keeps_flags_before_warnings(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {
+                "status": "error",
+                "stdout": "hello",
+                "stderr": "oops",
+                "message": "m" * 5000,
+            },
+            max_bytes=210,
+        )
+        assert result["stdout_truncated"] is True
+        assert result["stderr_truncated"] is True
+        assert "stdout_warning" not in result
+        assert "stderr_warning" not in result
+        assert "stdout" not in result
+        assert "stderr" not in result
+        assert _json_size(result) <= 210
+
+    def test_minimal_fallback_adds_no_stream_keys_without_streams(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {"status": "success", "blob": "z" * 40000, "message": "m" * 40000},
+            max_bytes=1000,
+        )
+        assert result["_truncated"] is True
+        for stream in ("stdout", "stderr"):
+            assert stream not in result
+            assert f"{stream}_truncated" not in result
+            assert f"{stream}_warning" not in result
+        assert _json_size(result) <= 1000
+
     def test_single_oversized_parameter_keeps_identity(self):
         from houdini_mcp.tools._common import apply_response_cap
 
