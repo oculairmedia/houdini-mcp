@@ -1,0 +1,62 @@
+"""Regression tests for the FakeThreadedServer test double itself."""
+
+from __future__ import annotations
+
+import socket
+import threading
+
+import pytest
+
+from tests.plugin.conftest import FakeThreadedServer
+
+
+def _make() -> FakeThreadedServer:
+    return FakeThreadedServer(None, hostname="127.0.0.1", port=0)
+
+
+def test_start_close_cycles_leave_no_thread_exceptions() -> None:
+    errors: list[threading.ExceptHookArgs] = []
+    old_hook = threading.excepthook
+    threading.excepthook = errors.append
+    threads: list[threading.Thread] = []
+    try:
+        for _ in range(300):
+            server = _make()
+            server.start()
+            assert server._thread is not None
+            threads.append(server._thread)
+            server.close()
+    finally:
+        threading.excepthook = old_hook
+
+    assert errors == []
+    assert not [t for t in threads if t.is_alive()]
+
+
+def test_close_twice_is_safe() -> None:
+    server = _make()
+    server.start()
+    server.close()
+    server.close()
+
+
+def test_close_without_start_is_safe() -> None:
+    server = _make()
+    server.close()
+    server.close()
+
+
+def test_port_can_be_rebound_after_close() -> None:
+    server = _make()
+    port = server.bound_port
+    server.start()
+    server.close()
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as exc:  # pragma: no cover - OS-dependent
+            pytest.skip(f"OS still holds port {port} after close: {exc}")
+    finally:
+        probe.close()
