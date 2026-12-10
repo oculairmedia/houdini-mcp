@@ -395,6 +395,21 @@ class WSClientCore:
                 self._command_queue.appendleft(self._pending[rid])
         self._pending.clear()
 
+        # The requeue above bypasses send_command's bound, so re-apply it here
+        # with the same documented policy: drop the OLDEST commands (lowest
+        # request ids, which are the previously in-flight ones) until the queue
+        # fits again. The order of the frames that are kept is unchanged.
+        dropped = self._trim_command_queue_to_cap()
+        extra = (
+            [
+                self._telemetry(
+                    "commands_dropped_on_requeue", count=len(dropped), request_ids=dropped
+                )
+            ]
+            if dropped
+            else []
+        )
+
         # Compute this attempt's delay from the *current* backoff (so the first
         # retry uses backoff_initial, the next backoff_initial*multiplier, ...),
         # then advance the backoff and attempt counter for the following retry.
@@ -413,6 +428,7 @@ class WSClientCore:
                 self._telemetry(
                     "reconnect_exhausted", reason=reason, attempts=self._backoff_attempt
                 ),
+                *extra,
             ]
 
         self.state = ConnectionState.BACKOFF
@@ -427,7 +443,26 @@ class WSClientCore:
             self._telemetry(
                 "backoff_scheduled", reason=reason, delay=delay, attempt=self._backoff_attempt
             ),
+            *extra,
         ]
+
+    def _trim_command_queue_to_cap(self) -> list[int]:
+        """Drop the oldest queued commands until within ``max_command_queue``.
+
+        Returns the dropped request ids (oldest first). No-op when the cap is 0
+        (unbounded) or the queue already fits.
+        """
+
+        cap = self.config.max_command_queue
+        excess = len(self._command_queue) - cap
+        if cap <= 0 or excess <= 0:
+            return []
+        victims = sorted(f["request_id"] for f in self._command_queue)[:excess]
+        victim_set = set(victims)
+        self._command_queue = deque(
+            f for f in self._command_queue if f["request_id"] not in victim_set
+        )
+        return victims
 
     def on_backoff_elapsed(self) -> list[Action]:
         """Backoff timer fired: attempt to reconnect."""
