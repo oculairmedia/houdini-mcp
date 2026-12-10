@@ -465,13 +465,14 @@ def apply_response_cap(
         # so even the smallest response says which streams were cut.
         for stream in _STREAM_FIELDS:
             key = f"{stream}_truncated"
-            if key in data:
+            # True if the tool already cut the stream or the cap just did.
+            if result.get(key) is True or data.get(key) is True:
                 try:
                     test_minimal = dict(minimal)
-                    test_minimal[key] = data[key]
+                    test_minimal[key] = True
                     test_json = json.dumps(test_minimal, ensure_ascii=False)
                     if len(test_json.encode("utf-8")) <= max_bytes:
-                        minimal[key] = data[key]
+                        minimal[key] = True
                 except Exception:
                     pass
 

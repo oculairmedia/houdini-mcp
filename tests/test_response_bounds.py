@@ -708,6 +708,23 @@ class TestGenericPayloadPreservation:
         assert result["stdout_truncated"] is True
         assert _json_size(result) <= 1000
 
+    def test_minimal_fallback_keeps_cap_made_stream_flag(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {
+                "status": "success",
+                "stdout": "x" * 30000,
+                "blob": "z" * 40000,
+                "message": "m" * 40000,
+            },
+            max_bytes=1000,
+        )
+        assert result["_truncated"] is True
+        assert "stdout" not in result
+        assert result["stdout_truncated"] is True
+        assert _json_size(result) <= 1000
+
     def test_single_oversized_parameter_keeps_identity(self):
         from houdini_mcp.tools._common import apply_response_cap
 
