@@ -183,7 +183,7 @@ Environment variables:
 | `MCP_PORT` | `3055` | MCP server HTTP port |
 | `MCP_TRANSPORT` | `http` | Transport type (http, stdio, sse) |
 | `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |
-| `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra Host/Origin names to accept (loopback and `MCP_HOST` always allowed) |
+| `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra Host/Origin names to accept (loopback and a non-wildcard `MCP_HOST` are always allowed) |
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `HOUDINI_MCP_ALLOW_BYPASS` | `false` | Server-side half of the safety-rail bypass opt-in (`1`, `true`, `yes`, `on` enable); requests must also opt in |
 | `HOUDINI_MCP_BACKUP_DIR` | empty (next to the scene) | Directory for scene backups; empty puts the backup beside the scene file |
@@ -192,6 +192,8 @@ Environment variables:
 | `SUMMARIZATION_ENABLED` | `true` | Enable automatic summarization of large results |
 | `AUTO_SUMMARIZE_THRESHOLD` | `5000` | Result size above which summarization triggers |
 | `TARGET_SUMMARY_TOKENS` | `500` | Target length of generated summaries (tokens) |
+
+Docker Compose forwards only the variables listed in compose.yaml; to enable HOUDINI_MCP_ALLOW_BYPASS or HOUDINI_MCP_BACKUP_DIR in a container, add them to its environment explicitly.
 
 The Houdini plugin's `HOUDINI_RPC_*` settings are documented in [docs/remote-listener.md](docs/remote-listener.md).
 

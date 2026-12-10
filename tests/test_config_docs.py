@@ -63,6 +63,17 @@ def test_compose_sets_only_variables_the_server_reads():
     assert not stale, f"compose.yaml sets variables the server never reads: {stale}"
 
 
+def test_compose_forwards_every_summarization_variable():
+    # A .env file only feeds ${VAR} substitution, so each summarization setting
+    # must be forwarded explicitly or changing it in .env has no effect.
+    source = (ROOT / "houdini_mcp" / "tools" / "summarization.py").read_text(encoding="utf-8")
+    summarization = set(_READ_RE.findall(source))
+    assert summarization, "no environment reads found in summarization.py"
+    compose = compose_env_vars((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    missing = sorted(summarization - compose)
+    assert not missing, f"compose.yaml does not forward summarization variables: {missing}"
+
+
 def test_scan_detects_new_undocumented_variable(tmp_path):
     # Proves the guard bites: a fresh os.getenv is collected and flagged.
     (tmp_path / "mod.py").write_text(
