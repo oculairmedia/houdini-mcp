@@ -643,14 +643,16 @@ def find_nodes(
 
     # Execute search on Houdini side to minimize RPC overhead
     # Uses allSubChildren() which is much faster than recursive children() calls
+    # Caller strings are data, never formatted into executed code: search_code is a
+    # constant and receives its inputs as variables in exec_globals below.
     search_code = """
 import fnmatch
 
-root = hou.node("{root_path}")
-pattern = "{pattern}"
-node_type_filter = {node_type_repr}
-max_results = {max_results}
-offset = {offset}
+root = hou.node(_root_path)
+pattern = _pattern
+node_type_filter = _node_type_filter
+max_results = _max_results
+offset = _offset
 # Fetch one extra match to determine has_more without scanning/materializing
 # the rest of a potentially huge network.
 fetch_limit = max_results + 1
@@ -689,24 +691,23 @@ if root is not None:
             # Keep counting exact totals, but materialize only one lookahead
             # page to avoid path/type RPC work for every remaining match.
             if len(matches) < fetch_limit:
-                matches.append({{
+                matches.append({
                     "path": child.path(),
                     "name": child_name,
                     "type": child_type,
-                }})
+                })
 
-_result = {{"matches": matches, "total_matched": total_matched}}
-""".format(
-        root_path=root_path,
-        pattern=pattern.replace('"', '\\"'),
-        node_type_repr=repr(node_type),
-        max_results=max_results,
-        offset=offset,
-    )
+_result = {"matches": matches, "total_matched": total_matched}
+"""
 
     try:
         exec_globals: dict[str, Any] = {
             "hou": hou,
+            "_root_path": root_path,
+            "_pattern": pattern,
+            "_node_type_filter": node_type,
+            "_max_results": max_results,
+            "_offset": offset,
             "_result": {"matches": [], "total_matched": 0},
         }
         exec(search_code, exec_globals)

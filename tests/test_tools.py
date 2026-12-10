@@ -2312,6 +2312,59 @@ class TestFindNodes:
         names2 = {m["name"] for m in result2["matches"]}
         assert len(names1 & names2) == 0  # No overlap
 
+    INJECTION_PAYLOADS = [
+        'a\\";hou.applicationVersionString();#',
+        '"); hou.applicationVersionString(); ("',
+        "x\nhou.applicationVersionString()\n",
+    ]
+
+    @pytest.mark.parametrize("payload", INJECTION_PAYLOADS)
+    def test_find_nodes_pattern_is_data_not_code(self, mock_connection, payload):
+        """A hostile pattern must never execute inside the search program."""
+        from houdini_mcp.tools import find_nodes
+
+        calls: list[str] = []
+        mock_connection.applicationVersionString = lambda: calls.append("INJECTED") or "20.5"
+        mock_connection.node("/obj")._children = [
+            MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        ]
+
+        result = find_nodes("/obj", payload, host="localhost", port=18811)
+
+        assert calls == []
+        assert result["status"] == "success"
+        assert result["pattern"] == payload
+        assert result["matches"] == []
+
+    @pytest.mark.parametrize("payload", INJECTION_PAYLOADS)
+    def test_find_nodes_root_path_is_data_not_code(self, mock_connection, payload):
+        """A hostile root_path must never execute inside the search program."""
+        from houdini_mcp.tools import find_nodes
+
+        calls: list[str] = []
+        mock_connection.applicationVersionString = lambda: calls.append("INJECTED") or "20.5"
+
+        result = find_nodes(payload, "*", host="localhost", port=18811)
+
+        assert calls == []
+        assert result["status"] == "error"
+
+    def test_find_nodes_pattern_with_quote_and_backslash_is_plain_text(self, mock_connection):
+        """Quotes and backslashes in the pattern match literally as plain text."""
+        from houdini_mcp.tools import find_nodes
+
+        weird = 'a"b\\c'
+        mock_connection.node("/obj")._children = [
+            MockHouNode(path="/obj/weird", name=weird, node_type="null"),
+            MockHouNode(path="/obj/plain", name="abc", node_type="null"),
+        ]
+
+        result = find_nodes("/obj", weird, host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert [m["name"] for m in result["matches"]] == [weird]
+        assert result["total"] == 1
+
 
 class TestFindErrorNodes:
     """Tests for find_error_nodes function."""
