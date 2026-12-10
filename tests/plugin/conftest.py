@@ -157,13 +157,3 @@ def fake_hrpyc_bind_fail() -> FakeHrpycModule:
 @pytest.fixture
 def fake_hou() -> FakeHouModule:
     return FakeHouModule()
-
-
-@pytest.fixture
-def free_port() -> int:
-    """Return an OS-assigned free port (closed immediately, race-tolerant)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
