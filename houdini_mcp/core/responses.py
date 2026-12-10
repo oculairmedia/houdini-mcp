@@ -440,7 +440,10 @@ def apply_response_cap(
 
     # Ensure the final object, metadata included, is actually under the cap.
     if _serialized_size(result) > max_bytes:
-        # Need to be more aggressive - remove data fields and keep only metadata
+        # Need to be more aggressive - remove data fields and keep only metadata.
+        # Start from every candidate field, then shed by priority until the final
+        # object fits, so a high-priority field is only missing when nothing of
+        # lower priority is left to drop.
         minimal = {
             "_truncated": True,
             "original_size_bytes": original_size,
@@ -449,14 +452,18 @@ def apply_response_cap(
         if "status" in data:
             minimal["status"] = data["status"]
 
-        # Try to preserve essential fields
+        # An essential field enters only if it fits on top of the base alone.
+        # Otherwise a single oversized value (typically the tool's own long
+        # ``message``) would force every lower-value field out first, and
+        # shedding could not bring it back. Which of the admitted fields stay is
+        # then decided by priority below, not by insertion order.
         for field in essential_fields:
             if field in data:
                 try:
-                    test_minimal = dict(minimal)
-                    test_minimal[field] = data[field]
-                    _set_final_serialized_size(test_minimal)
-                    if _serialized_size(test_minimal) <= max_bytes:
+                    candidate = dict(minimal)
+                    candidate[field] = data[field]
+                    _set_final_serialized_size(candidate)
+                    if _serialized_size(candidate) <= max_bytes:
                         minimal[field] = data[field]
                 except Exception:
                     pass
@@ -471,42 +478,25 @@ def apply_response_cap(
             or data.get(f"{stream}_truncated") is True
             or data.get(stream)
         ]
-
-        def _fits_with(extra_key: str, extra_value: Any) -> bool:
-            try:
-                test_minimal = dict(minimal)
-                test_minimal[extra_key] = extra_value
-                # Measure with the final size metadata, exactly as the result
-                # will be serialized, so a passing candidate cannot overflow.
-                _set_final_serialized_size(test_minimal)
-                return _serialized_size(test_minimal) <= max_bytes
-            except Exception:
-                return False
-
-        # Booleans first for every stream, so a tight budget keeps both flags
-        # before any bytes are spent on warning text.
-        flagged_streams = []
         for stream in cut_streams:
-            if _fits_with(f"{stream}_truncated", True):
-                minimal[f"{stream}_truncated"] = True
-                flagged_streams.append(stream)
-
-        for stream in flagged_streams:
+            minimal[f"{stream}_truncated"] = True
             warning = result.get(f"{stream}_warning") or data.get(f"{stream}_warning")
             if not warning:
                 warning = f"{stream} omitted by response cap"
-            if _fits_with(f"{stream}_warning", warning):
-                minimal[f"{stream}_warning"] = warning
+            minimal[f"{stream}_warning"] = warning
 
-        # Add exact final size metadata for the minimal fallback too. If that
-        # metadata crosses the cap, shed in order of least value: stream warning
-        # text first (the {stream}_truncated flags stay), then optional
-        # essentials from the end, then the message, and only as a last resort
-        # the truncation flags themselves.
+        # Shed in order of least value: stream warning text, optional essentials
+        # from the end of essential_fields (never status), the message, and only
+        # then the {stream}_truncated flags. Size metadata is recomputed each
+        # round because it is part of the measured object.
         _set_final_serialized_size(minimal)
         while _serialized_size(minimal) > max_bytes:
             warnings = [key for key in ("stderr_warning", "stdout_warning") if key in minimal]
-            optional = [key for key in essential_fields if key in minimal and key != "status"]
+            optional = [
+                key
+                for key in essential_fields
+                if key in minimal and key not in ("status", "message")
+            ]
             flags = [key for key in ("stderr_truncated", "stdout_truncated") if key in minimal]
             if warnings:
                 minimal.pop(warnings[0])

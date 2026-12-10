@@ -323,6 +323,35 @@ class TestMinimalFallbackCap:
             size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
             assert size <= max_bytes, f"{size} > {max_bytes} for fill {fill!r}"
 
+    def test_flags_win_over_lower_priority_fields_sweep(self):
+        """A stream flag is only missing when even dropping the message cannot fit it."""
+        from houdini_mcp.core.responses import (
+            _serialized_size,
+            _set_final_serialized_size,
+            apply_response_cap,
+        )
+
+        cases = 0
+        for fill in ("x", "\0", "é", "😀"):
+            for msg_len in (0, 40, 200, 3000):
+                for streams in (("stdout",), ("stdout", "stderr")):
+                    data = {"status": "error", "message": "m" * msg_len, "blob": "z" * 50000}
+                    for stream in streams:
+                        data[stream] = fill * 1000
+                    for max_bytes in range(120, 1500, 3):
+                        result = apply_response_cap(data, max_bytes=max_bytes)
+                        ctx = (fill, msg_len, streams, max_bytes)
+                        assert _serialized_size(result) <= max_bytes, ctx
+                        for stream in streams:
+                            if result.get(f"{stream}_truncated") is True:
+                                continue
+                            probe = {k: v for k, v in result.items() if k != "message"}
+                            probe[f"{stream}_truncated"] = True
+                            _set_final_serialized_size(probe)
+                            assert _serialized_size(probe) > max_bytes, (stream, *ctx)
+                        cases += 1
+        assert cases == 4 * 4 * 2 * len(range(120, 1500, 3))
+
 
 class TestPerformanceAndSize:
     """Performance and size tests for response bounds."""
