@@ -113,6 +113,25 @@ class NodeTypeCache(BaseCache):
         self._all_types: list[dict[str, str]] = []
         self._by_category: dict[str, list[dict[str, str]]] = {}
         self._categories: list[str] = []
+        # Set by invalidate(); stays True until a refresh succeeds so a failed
+        # refresh (which serves the stale table) is retried on every call.
+        self._needs_refresh: bool = False
+        self._last_refresh_error: str | None = None
+
+    def invalidate(self) -> None:
+        """Invalidate the cache and require a successful refresh."""
+        with self._lock:
+            super().invalidate()
+            self._needs_refresh = True
+
+    def is_stale(self) -> bool:
+        """True when a refresh failed and the previous table is being served."""
+        return self._valid and self._needs_refresh
+
+    @property
+    def last_refresh_error(self) -> str | None:
+        """Error from the most recent failed refresh, or None."""
+        return self._last_refresh_error
 
     def get_all_types(
         self,
@@ -136,7 +155,7 @@ class NodeTypeCache(BaseCache):
             List of all node types with category, name, description
         """
         with self._lock:
-            if self._valid and self._all_types:
+            if self._valid and self._all_types and not self._needs_refresh:
                 self._record_hit()
                 return self._all_types
 
@@ -148,12 +167,16 @@ class NodeTypeCache(BaseCache):
                 # rather than either failing or caching an empty answer.
                 try:
                     self._populate(hou)
-                except Exception:
+                except Exception as e:
                     logger.warning(
                         "Node type cache refresh failed; serving stale table of "
                         f"{len(self._all_types)} types"
                     )
+                    # Stay readable (filter_types/get_categories) but keep
+                    # needing a refresh so the next call retries.
                     self._valid = True
+                    self._needs_refresh = True
+                    self._last_refresh_error = str(e)
             else:
                 self._populate(hou)
             return self._all_types
@@ -258,6 +281,8 @@ class NodeTypeCache(BaseCache):
         self._by_category = by_category
         self._categories = categories
         self._valid = True
+        self._needs_refresh = False
+        self._last_refresh_error = None
         self._stats.entry_count = len(all_types)
 
         elapsed_ms = (time.time() - start_time) * 1000
@@ -461,6 +486,7 @@ def get_cache_stats() -> dict[str, Any]:
     return {
         "node_types": {
             "valid": node_type_cache.is_valid(),
+            "stale": node_type_cache.is_stale(),
             "hits": node_type_cache.stats.hits,
             "misses": node_type_cache.stats.misses,
             "hit_rate": f"{node_type_cache.stats.hit_rate():.1%}",

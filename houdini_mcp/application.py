@@ -142,6 +142,17 @@ def manage_cache(action: str, host: str, port: int) -> dict[str, Any]:
         try:
             hou = ensure_connected(host, port)
             tools.node_type_cache.get_all_types(hou, host, port)
+            if tools.node_type_cache.is_stale():
+                error = tools.node_type_cache.last_refresh_error
+                return {
+                    "status": "error",
+                    "action": "warmup",
+                    "message": (
+                        f"Node type refresh failed ({error}); serving the previously cached table"
+                    ),
+                    "stale": True,
+                    "caches": tools.get_cache_stats(),
+                }
             return {
                 "status": "success",
                 "action": "warmup",

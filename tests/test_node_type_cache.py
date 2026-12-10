@@ -24,12 +24,16 @@ def fresh_cache() -> None:
         node_type_cache._by_category = {}
         node_type_cache._categories = []
         node_type_cache._valid = False
+        node_type_cache._needs_refresh = False
+        node_type_cache._last_refresh_error = None
     yield
     with node_type_cache._lock:
         node_type_cache._all_types = []
         node_type_cache._by_category = {}
         node_type_cache._categories = []
         node_type_cache._valid = False
+        node_type_cache._needs_refresh = False
+        node_type_cache._last_refresh_error = None
 
 
 def _failing_populate(exc: Exception):
@@ -45,6 +49,8 @@ def _fake_populate(types: list[dict[str, str]]):
         self._by_category = {t["category"]: [t] for t in types}
         self._categories = sorted({t["category"] for t in types})
         self._valid = True
+        self._needs_refresh = False
+        self._last_refresh_error = None
         self._stats.entry_count = len(types)
 
     return _ok
@@ -82,6 +88,58 @@ class TestFailedLoadIsNotCached:
         assert result == [SPHERE]
         assert node_type_cache.is_valid() is True
 
+    def test_invalidated_cache_retries_refresh_on_every_call_until_it_succeeds(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+
+        node_type_cache.invalidate()
+        calls = {"n": 0}
+        failing = _failing_populate(RuntimeError("rpc down"))
+
+        def counting_fail(self, hou):
+            calls["n"] += 1
+            failing(self, hou)
+
+        with patch.object(cache_module.NodeTypeCache, "_populate", counting_fail):
+            assert node_type_cache.get_all_types(hou=None) == [SPHERE]
+            assert node_type_cache.get_all_types(hou=None) == [SPHERE]
+        assert calls["n"] == 2
+        assert node_type_cache.is_stale() is True
+
+        box = {"category": "Sop", "name": "box", "description": "Box"}
+        ok = _fake_populate([SPHERE, box])
+
+        def counting_ok(self, hou):
+            calls["n"] += 1
+            ok(self, hou)
+
+        with patch.object(cache_module.NodeTypeCache, "_populate", counting_ok):
+            assert node_type_cache.get_all_types(hou=None) == [SPHERE, box]
+        assert calls["n"] == 3
+        assert node_type_cache.is_stale() is False
+        assert node_type_cache.last_refresh_error is None
+
+        # Fresh again: a further call is a plain hit with no refresh.
+        with patch.object(cache_module.NodeTypeCache, "_populate", counting_ok):
+            node_type_cache.get_all_types(hou=None)
+        assert calls["n"] == 3
+
+    def test_filter_types_still_returns_stale_entries_while_stale(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+
+        node_type_cache.invalidate()
+        with patch.object(
+            cache_module.NodeTypeCache, "_populate", _failing_populate(RuntimeError("rpc down"))
+        ):
+            node_type_cache.get_all_types(hou=None)
+
+        assert node_type_cache.is_stale() is True
+        types, total, has_more = node_type_cache.filter_types()
+        assert types == [SPHERE]
+        assert total == 1
+        assert has_more is False
+
 
 class TestStaleTableIsServedOnRefreshFailure:
     def test_prior_valid_table_survives_a_failed_refresh(self, fresh_cache):
@@ -97,6 +155,8 @@ class TestStaleTableIsServedOnRefreshFailure:
 
         assert result == [SPHERE]
         assert node_type_cache.is_valid() is True
+        assert node_type_cache.is_stale() is True
+        assert node_type_cache.last_refresh_error == "rpc down"
 
 
 class TestListNodeTypesSurfacesFailure:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 
@@ -83,6 +83,28 @@ def test_manage_cache_warmup_reports_failure_without_raising():
         "action": "warmup",
         "message": "Failed to warm up caches: down",
     }
+
+
+def test_manage_cache_warmup_reports_stale_table_as_error():
+    node_cache = application.tools.node_type_cache
+    with (
+        patch("houdini_mcp.application.ensure_connected", return_value=object()),
+        patch.object(node_cache, "get_all_types", return_value=[]),
+        patch.object(node_cache, "is_stale", return_value=True),
+        patch.object(
+            type(node_cache), "last_refresh_error", new_callable=PropertyMock
+        ) as last_error,
+        patch.object(application.tools, "get_cache_stats", return_value={"node_types": {}}),
+    ):
+        last_error.return_value = "rpc down"
+        result = application.manage_cache("warmup", "h", 1)
+
+    assert result["status"] == "error"
+    assert result["action"] == "warmup"
+    assert result["stale"] is True
+    assert "rpc down" in result["message"]
+    assert "refresh failed" in result["message"]
+    assert result["caches"] == {"node_types": {}}
 
 
 def test_connection_status_reports_connection_failure():
