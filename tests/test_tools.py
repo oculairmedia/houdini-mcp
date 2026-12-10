@@ -2320,6 +2320,43 @@ class TestGetNodeInfoExtended:
             {"index": 0, "source_node": "/obj/geo1/iso1", "output_index": 1}
         ]
 
+    def test_unresolved_indirect_input_skipped_not_whole_fallback(self, mock_connection):
+        """One record with inputNode() None must not drop every wire to the fallback.
+
+        The fallback reports output index 0, so a wire from a multi-output
+        source would lose its real index (houdini-mcp-6y7, PR #42 review).
+        """
+        from houdini_mcp.tools import get_node_info, list_children
+
+        geo = MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        iso = MockHouNode(path="/obj/geo1/iso1", name="iso1", node_type="iso")
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=3)
+        merge.setInput(0, iso, output_index=0)
+        merge.setInput(1, iso, output_index=1)
+        geo._children = [iso, merge]
+        for n in (geo, iso, merge):
+            mock_connection.add_node(n)
+
+        real_connections = merge.inputConnections()
+        unresolved = MagicMock()
+        unresolved.inputIndex.return_value = 2
+        unresolved.outputIndex.return_value = 0
+        unresolved.inputNode.return_value = None
+        merge.inputConnections = lambda: [*real_connections, unresolved]
+
+        result = get_node_info("/obj/geo1/merge1", include_params=False, include_input_details=True)
+        assert result["input_connections"] == [
+            {"input_index": 0, "source_node": "/obj/geo1/iso1", "source_output_index": 0},
+            {"input_index": 1, "source_node": "/obj/geo1/iso1", "source_output_index": 1},
+        ]
+
+        listed = list_children("/obj/geo1", compact=False)
+        row = next(c for c in listed["children"] if c["path"] == "/obj/geo1/merge1")
+        assert row["inputs"] == [
+            {"index": 0, "source_node": "/obj/geo1/iso1", "output_index": 0},
+            {"index": 1, "source_node": "/obj/geo1/iso1", "output_index": 1},
+        ]
+
     def test_get_node_info_without_input_details(self, mock_connection):
         """Test get_node_info without input details."""
         from houdini_mcp.tools import get_node_info

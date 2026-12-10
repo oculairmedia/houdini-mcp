@@ -31,19 +31,28 @@ def _input_wires(node: Any) -> list[dict[str, Any]]:
     the output index read from it is wrong whenever the source SOP has more
     than one output. ``inputConnections()`` returns the actual wires. Falls
     back to ``inputs()`` (output index unknown, reported as 0) only when a
-    host or fake does not provide connection records.
+    host or fake does not provide connection records. Unresolved indirect
+    inputs (``inputNode()`` is None) are skipped per record, not as a whole.
     """
     try:
-        return [
-            {
-                "input_index": conn.inputIndex(),
-                "source_node": conn.inputNode().path(),
-                "source_output_index": conn.outputIndex(),
-            }
-            for conn in node.inputConnections()
-        ]
+        connections = list(node.inputConnections())
     except Exception as e:
         logger.debug(f"inputConnections unavailable on {node}; falling back to inputs(): {e}")
+    else:
+        resolved = []
+        for conn in connections:
+            source = conn.inputNode()
+            if source is None:
+                logger.debug(f"Skipping unresolved indirect input {conn.inputIndex()} on {node}")
+                continue
+            resolved.append(
+                {
+                    "input_index": conn.inputIndex(),
+                    "source_node": source.path(),
+                    "source_output_index": conn.outputIndex(),
+                }
+            )
+        return resolved
 
     wires = []
     for idx, input_node in enumerate(node.inputs()):
