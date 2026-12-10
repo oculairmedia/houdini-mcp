@@ -1250,6 +1250,110 @@ class TestSceneOperations:
         mock_connection.hipFile.clear.assert_not_called()
         mock_connection.hipFile.save.assert_not_called()
 
+    def test_load_scene_backup_save_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A timeout during the backup save resets the link; the name restore is still tried."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        mock_connection.hipFile.load.assert_not_called()
+        assert result["session_path"] == "/work/town.hip"
+        assert "attempted_backup_path" in result
+        assert "backup" not in result
+
+    def test_new_scene_backup_save_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        mock_connection.hipFile.clear.assert_not_called()
+        assert "attempted_backup_path" in result
+
+    def test_load_scene_name_restore_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """The backup was written but the name restore timed out: reset the link, keep the path."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        assert result["backup"].endswith(".hip")
+        assert result["session_path"] == "/work/town.hip"
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_backup_filesystem_failure_is_still_a_plain_abort(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A non-connection save failure keeps its existing abort behaviour."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        assert "error_type" not in result
+        mock_disconnect.assert_not_called()
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_save_failure_then_restore_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A filesystem save failure followed by a lost connection in the restore resets the link."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+
     def test_load_scene_aborts_when_unsaved_check_fails(self, mock_connection):
         """A non-connection failure checking for unsaved changes must not be treated as clean."""
         from houdini_mcp.tools import load_scene

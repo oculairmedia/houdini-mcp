@@ -80,20 +80,65 @@ def save_scene(
     return {"status": "success", "message": "Scene saved", "file_path": saved_path}
 
 
+class BackupConnectionError(Exception):
+    """The connection was lost while backing up or restoring the session name.
+
+    Raised by ``_backup_if_unsaved`` so the caller can reset the link through the
+    standard connection-error response instead of treating it as a plain abort.
+
+    Attributes:
+        original: The connection exception to report.
+        backup_path: The backup path chosen, or ``None`` if none was chosen yet.
+        session_path: The session's original path.
+        restore_error: A connection exception from the name restore, if any.
+        backup_written: ``True`` when the backup file was saved successfully.
+    """
+
+    def __init__(
+        self,
+        original: Exception,
+        backup_path: str | None,
+        session_path: Any,
+        restore_error: Exception | None,
+        backup_written: bool = False,
+    ) -> None:
+        super().__init__(str(original))
+        self.original = original
+        self.backup_path = backup_path
+        self.session_path = session_path
+        self.restore_error = restore_error
+        self.backup_written = backup_written
+
+
 def _restore_session_name(hou: Any, session_path: Any) -> str | None:
     """Point the session back at ``session_path`` after a backup save.
 
     Saving to a new path acts like Save As, so a later ``save_scene()`` would
     otherwise write over the backup file. Returns an error message when the
     restore fails, or ``None`` on success or when there is no name to restore.
+    A lost connection is re-raised so the caller can reset the link.
     """
     if not isinstance(session_path, str) or not session_path:
         return None
     try:
         hou.hipFile.setName(session_path)
     except Exception as e:  # noqa: BLE001 - reported to the caller
+        if is_connection_error(e):
+            raise
         return f"could not restore session name {session_path!r}: {e}"
     return None
+
+
+def _connection_error_response(bce: BackupConnectionError, operation: str) -> dict[str, Any]:
+    """Build the standard connection-error response for a ``BackupConnectionError``."""
+    result = _handle_connection_error(bce.original, operation)
+    if bce.backup_written:
+        result["backup"] = bce.backup_path
+    if bce.backup_path:
+        result["attempted_backup_path"] = bce.backup_path
+    if bce.session_path is not None:
+        result["session_path"] = bce.session_path
+    return result
 
 
 def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
@@ -114,6 +159,9 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
       unsaved changes (e.g. an RPyC timeout), so the scene must not be replaced.
     * ``None`` - a backup was needed but could not be written; the caller must
       abort. The session name restore succeeded.
+
+    Raises ``BackupConnectionError`` when the save or the session-name restore
+    loses the connection (the restore is still attempted after a failed save).
 
     Only a hipFile that has no ``hasUnsavedChanges`` method at all is treated as
     having nothing to save, so older hosts keep working.
@@ -164,8 +212,22 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
         hou.hipFile.save(backup_path)
     except Exception as e:
         logger.error(f"Backup before {reason} failed: {e}")
-        # Save As may have renamed the session before the save failed.
-        restore_error = _restore_session_name(hou, session_path)
+        # Save As may have renamed the session before the save failed. A
+        # connection loss from the restore must not mask the original error.
+        restore_conn_exc: Exception | None = None
+        restore_error = None
+        try:
+            restore_error = _restore_session_name(hou, session_path)
+        except Exception as restore_exc:  # noqa: BLE001 - classified below
+            if not is_connection_error(restore_exc):
+                raise
+            restore_conn_exc = restore_exc
+        if is_connection_error(e) or restore_conn_exc is not None:
+            original = e if is_connection_error(e) else restore_conn_exc
+            assert original is not None
+            raise BackupConnectionError(
+                original, backup_path, session_path, restore_conn_exc
+            ) from e
         if restore_error:
             logger.error(f"Also {restore_error} after the failed backup")
             if backup_path:
@@ -183,7 +245,10 @@ def _backup_if_unsaved(hou: Any, reason: str) -> dict[str, Any] | None:
             return {"error": message}
         return None
 
-    restore_error = _restore_session_name(hou, session_path)
+    try:
+        restore_error = _restore_session_name(hou, session_path)
+    except Exception as e:  # noqa: BLE001 - only connection errors are re-raised
+        raise BackupConnectionError(e, backup_path, session_path, None, backup_written=True) from e
     if restore_error:
         logger.error(f"Backup before {reason} written to {backup_path} but {restore_error}")
         return {
@@ -216,7 +281,10 @@ def load_scene(file_path: str, host: str = "localhost", port: int = 18811) -> di
     """
     hou = ensure_connected(host, port)
 
-    backup = _backup_if_unsaved(hou, "load")
+    try:
+        backup = _backup_if_unsaved(hou, "load")
+    except BackupConnectionError as bce:
+        return _connection_error_response(bce, "load_scene")
     if backup is None:
         return {
             "status": "error",
@@ -288,7 +356,10 @@ def new_scene(host: str = "localhost", port: int = 18811) -> dict[str, Any]:
     """
     hou = ensure_connected(host, port)
 
-    backup = _backup_if_unsaved(hou, "clear")
+    try:
+        backup = _backup_if_unsaved(hou, "clear")
+    except BackupConnectionError as bce:
+        return _connection_error_response(bce, "new_scene")
     if backup is None:
         return {
             "status": "error",
