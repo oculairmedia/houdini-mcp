@@ -1,6 +1,9 @@
 """Tests for the Houdini MCP tools."""
 
-import asyncio
+import errno
+import re
+import socket
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -906,6 +909,641 @@ class TestSceneOperations:
         assert result["status"] == "success"
         assert result["file_path"] == "/path/to/new.hip"
 
+    def test_load_scene_backs_up_unsaved_work_first(self, mock_connection, tmp_path, monkeypatch):
+        """Unsaved changes are backed up before load and the path returned (houdini-mcp-onu)."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        backup = Path(result["backup"])
+        assert backup.parent == tmp_path
+        assert backup.name.startswith("town.pre-load-") and backup.name.endswith(".hip")
+        assert re.fullmatch(r"town\.pre-load-\d{8}-\d{6}-[0-9a-f]{8}\.hip", backup.name)
+        mock_connection.hipFile.save.assert_called_once_with(str(backup))
+        # Backup is written *before* the load replaces the scene.
+        calls = [c[0] for c in mock_connection.hipFile.method_calls]
+        assert calls.index("save") < calls.index("load")
+
+    def test_load_scene_no_backup_when_clean(self, mock_connection):
+        """A saved scene is not backed up."""
+        from houdini_mcp.tools import load_scene
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+        assert result["status"] == "success"
+        assert "backup" not in result
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_load_scene_aborts_when_backup_fails(self, mock_connection):
+        """A failed backup aborts the load so no work is lost."""
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_reports_houdini_warnings(self, mock_connection):
+        """hou.hipFile.load raises LoadWarning on a completed load with warnings."""
+        from houdini_mcp.tools import load_scene
+
+        class LoadWarning(Exception):
+            pass
+
+        mock_connection.hipFile.load.side_effect = LoadWarning("Missing file: /tex/a.exr")
+
+        with patch("houdini_mcp.tools.scene.invalidate_all_caches") as invalidate:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert result["warnings"] == ["Missing file: /tex/a.exr"]
+        invalidate.assert_called_once()
+
+    def test_load_scene_aborts_when_backup_dir_unusable(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A backup directory the host cannot write to aborts the load, not skips the backup."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path / "unwritable"))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_new_scene_aborts_when_backup_dir_unusable(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path / "unwritable"))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.clear.assert_not_called()
+
+    def test_backup_restores_session_name(self, mock_connection, tmp_path, monkeypatch):
+        """Saving the backup must not leave the session pointing at the backup file."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        calls = [c[0] for c in mock_connection.hipFile.method_calls]
+        assert calls.index("save") < calls.index("setName") < calls.index("load")
+
+    def test_load_aborts_when_session_name_restore_fails(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """If the name restore fails the session points at the backup: abort, do not load."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        mock_connection.hipFile.load.assert_not_called()
+        assert "backup" in result
+        assert "/work/town.hip" in result["message"]
+        assert result["backup"] in result["message"]
+
+    def test_new_scene_aborts_when_session_name_restore_fails(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        mock_connection.hipFile.clear.assert_not_called()
+        assert "backup" in result
+        assert "/work/town.hip" in result["message"]
+        assert result["backup"] in result["message"]
+
+    def test_session_name_restored_when_backup_save_raises(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """Save As may rename the session before failing; the name is restored anyway."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_reports_load_warning_over_rpyc(self, mock_connection):
+        """RPyC rebuilds a remote hou.LoadWarning as a generic 'hou.LoadWarning' exception."""
+        import rpyc.core.vinegar as vinegar
+
+        from houdini_mcp.tools import load_scene
+
+        class LoadWarning(Exception):
+            pass
+
+        LoadWarning.__module__ = "hou"
+        try:
+            raise LoadWarning("Missing file: /tex/a.exr")
+        except LoadWarning as e:
+            dumped = vinegar.dump(
+                type(e),
+                e,
+                e.__traceback__,
+                include_local_traceback=False,
+                include_local_version=False,
+            )
+        rebuilt = vinegar.load(
+            dumped,
+            import_custom_exceptions=False,
+            instantiate_custom_exceptions=False,
+            instantiate_oldstyle_exceptions=False,
+        )
+        assert type(rebuilt).__name__ == "hou.LoadWarning"  # documents the premise
+        mock_connection.hipFile.load.side_effect = rebuilt
+
+        with patch("houdini_mcp.tools.scene.invalidate_all_caches") as invalidate:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert result["warnings"] == ["Missing file: /tex/a.exr"]
+        assert "Remote Traceback" not in result["warnings"][0]
+        invalidate.assert_called_once()
+
+    def test_new_scene_backs_up_unsaved_work(self, mock_connection, tmp_path, monkeypatch):
+        """new_scene also backs up unsaved work before clearing."""
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        result = new_scene("localhost", 18811)
+
+        assert result["status"] == "success"
+        assert Path(result["backup"]).name.startswith("town.pre-clear-")
+        mock_connection.hipFile.clear.assert_called_once()
+
+    def test_new_scene_aborts_when_backup_fails(self, mock_connection):
+        from houdini_mcp.tools import new_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        mock_connection.hipFile.clear.assert_not_called()
+
+    def test_load_scene_reports_both_failures_when_save_and_restore_fail(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """Save and name restore both failing must name the restore failure and attempted path."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup" not in result
+        assert "Disk full" in result["message"]
+        assert "could not restore session name" in result["message"]
+        assert str(tmp_path / "town.pre-load-") in result["message"]
+        assert "/work/town.hip" in result["message"]
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_new_scene_reports_both_failures_when_save_and_restore_fail(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = Exception("Disk full")
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup" not in result
+        assert "could not restore session name" in result["message"]
+        assert str(tmp_path / "town.pre-clear-") in result["message"]
+        mock_connection.hipFile.clear.assert_not_called()
+
+    def test_path_failure_before_backup_path_chosen_aborts_plainly(self, mock_connection):
+        """If path() itself fails there is no backup path and no name to restore."""
+        from houdini_mcp.tools.scene import _backup_if_unsaved
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.side_effect = Exception("rpc broke")
+
+        assert _backup_if_unsaved(mock_connection, "load") is None
+
+    def test_both_failures_before_backup_path_chosen_message_is_sensible(self, mock_connection):
+        """Failure before the path exists plus a failed restore must not print 'None'."""
+        from houdini_mcp.tools.scene import _backup_if_unsaved
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = Exception("nope")
+
+        with patch("houdini_mcp.tools.scene.time.strftime", side_effect=Exception("clock")):
+            result = _backup_if_unsaved(mock_connection, "load")
+
+        assert result is not None and "backup" not in result
+        assert "None" not in result["error"]
+        assert "clock" in result["error"]
+        assert "could not restore session name" in result["error"]
+        assert "/work/town.hip" in result["error"]
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_load_scene_missing_has_unsaved_method_is_clean(self, mock_connection):
+        """A host without hasUnsavedChanges has nothing detectable to back up."""
+        from houdini_mcp.tools import load_scene
+
+        del mock_connection.hipFile.hasUnsavedChanges
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert "backup" not in result
+        mock_connection.hipFile.save.assert_not_called()
+        mock_connection.hipFile.load.assert_called_once()
+
+    def test_load_scene_non_callable_has_unsaved_is_clean(self, mock_connection):
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges = None
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        mock_connection.hipFile.load.assert_called_once()
+
+    def test_load_scene_unsaved_check_connection_failure_disconnects(self, mock_connection):
+        """An RPyC timeout checking for unsaved changes is a connection failure."""
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_new_scene_unsaved_check_connection_failure_disconnects(self, mock_connection):
+        from houdini_mcp.tools import new_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.clear.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_load_scene_backup_save_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A timeout during the backup save resets the link; the name restore is still tried."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        mock_connection.hipFile.load.assert_not_called()
+        assert result["session_path"] == "/work/town.hip"
+        assert "attempted_backup_path" in result
+        assert "backup" not in result
+        assert "timed out" in result["save_error"]
+
+    def test_new_scene_backup_save_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.setName.assert_called_once_with("/work/town.hip")
+        mock_connection.hipFile.clear.assert_not_called()
+        assert "attempted_backup_path" in result
+        assert "timed out" in result["save_error"]
+
+    @pytest.mark.parametrize("tool_name", ["load_scene", "new_scene"])
+    def test_save_error_reported_when_name_restore_times_out(
+        self, mock_connection, tmp_path, monkeypatch, tool_name
+    ):
+        """A non-connection save failure followed by a restore timeout keeps the save error."""
+        from houdini_mcp import tools
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = PermissionError("disk denied")
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            if tool_name == "load_scene":
+                result = tools.load_scene("/work/other.hip", host="localhost", port=18811)
+            else:
+                result = tools.new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert "disk denied" in result["save_error"]
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+        mock_connection.hipFile.clear.assert_not_called()
+
+    def test_load_scene_name_restore_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """The backup was written but the name restore timed out: reset the link, keep the path."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        assert result["backup"].endswith(".hip")
+        assert result["session_path"] == "/work/town.hip"
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_backup_filesystem_failure_is_still_a_plain_abort(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A non-connection save failure keeps its existing abort behaviour."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup failed" in result["message"]
+        assert "error_type" not in result
+        mock_disconnect.assert_not_called()
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_save_failure_then_restore_connection_failure_disconnects(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """A filesystem save failure followed by a lost connection in the restore resets the link."""
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.save.side_effect = OSError("Permission denied")
+        mock_connection.hipFile.setName.side_effect = TimeoutError("timed out")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
+        mock_connection.hipFile.load.assert_not_called()
+
+    def test_load_scene_aborts_when_unsaved_check_fails(self, mock_connection):
+        """A non-connection failure checking for unsaved changes must not be treated as clean."""
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = RuntimeError("boom")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "unsaved changes" in result["message"]
+        assert "error_type" not in result
+        mock_connection.hipFile.load.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_new_scene_aborts_when_unsaved_check_fails(self, mock_connection):
+        from houdini_mcp.tools import new_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.side_effect = RuntimeError("boom")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "unsaved changes" in result["message"]
+        assert "error_type" not in result
+        mock_connection.hipFile.clear.assert_not_called()
+        mock_connection.hipFile.save.assert_not_called()
+
+    def test_backup_does_not_create_directory_in_gateway(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        """The gateway may not be the Houdini host; hipFile.save owns directory creation."""
+        from houdini_mcp.tools import load_scene
+
+        target = tmp_path / "new" / "dir"
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(target))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "success"
+        assert Path(result["backup"]).parent == target
+        assert not target.exists()
+        assert not (tmp_path / "new").exists()
+
+    def test_backup_names_are_unique_within_one_second(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools.scene import _backup_if_unsaved
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        with patch("houdini_mcp.tools.scene.time.strftime", return_value="20260101-000000"):
+            first = _backup_if_unsaved(mock_connection, "load")
+            second = _backup_if_unsaved(mock_connection, "load")
+
+        assert first and second
+        assert first["backup"] != second["backup"]
+        saved = [c.args[0] for c in mock_connection.hipFile.save.call_args_list]
+        assert saved == [first["backup"], second["backup"]]
+
+    def test_backup_unique_without_backup_dir(self, mock_connection, monkeypatch):
+        from houdini_mcp.tools.scene import _backup_if_unsaved
+
+        monkeypatch.delenv("HOUDINI_MCP_BACKUP_DIR", raising=False)
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+
+        first = _backup_if_unsaved(mock_connection, "load")
+        second = _backup_if_unsaved(mock_connection, "load")
+
+        assert first["backup"].startswith("/work/town.hip.pre-load-")
+        assert first["backup"] != second["backup"]
+
+    def test_load_scene_failure_after_backup_keeps_backup_path(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.load.side_effect = Exception("bad file")
+
+        result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup" in result
+        assert Path(result["backup"]).parent == tmp_path
+        assert "bad file" in result["message"]
+        assert "backing up unsaved work" in result["message"]
+        assert result["file_path"] == "/work/other.hip"
+        assert "traceback" in result
+
+    def test_new_scene_failure_after_backup_keeps_backup_path(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.clear.side_effect = Exception("bad clear")
+
+        result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert "backup" in result
+        assert "bad clear" in result["message"]
+        assert "traceback" in result
+
+    def test_load_scene_connection_error_after_backup_keeps_connection_handling(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import load_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.load.side_effect = ConnectionResetError("reset")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert result["backup"].endswith(".hip")
+        mock_disconnect.assert_called_once()
+
+    def test_new_scene_connection_error_after_backup_keeps_connection_handling(
+        self, mock_connection, tmp_path, monkeypatch
+    ):
+        from houdini_mcp.tools import new_scene
+
+        monkeypatch.setenv("HOUDINI_MCP_BACKUP_DIR", str(tmp_path))
+        mock_connection.hipFile.hasUnsavedChanges.return_value = True
+        mock_connection.hipFile.path.return_value = "/work/town.hip"
+        mock_connection.hipFile.clear.side_effect = ConnectionResetError("reset")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = new_scene(host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert result["backup"].endswith(".hip")
+        mock_disconnect.assert_called_once()
+
+    def test_load_scene_connection_error_on_clean_scene_has_no_backup(self, mock_connection):
+        from houdini_mcp.tools import load_scene
+
+        mock_connection.hipFile.hasUnsavedChanges.return_value = False
+        mock_connection.hipFile.load.side_effect = ConnectionResetError("reset")
+
+        with patch("houdini_mcp.tools._common.disconnect"):
+            result = load_scene("/work/other.hip", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        assert "backup" not in result
+
     def test_load_scene_success(self, mock_connection):
         """Test loading scene successfully."""
         from houdini_mcp.tools import load_scene
@@ -945,6 +1583,8 @@ class TestSceneOperations:
 
         assert result["status"] == "error"
         assert "File not found" in result["message"]
+        assert "backing up" not in result["message"]
+        assert "backup" not in result
 
     def test_new_scene_error_handling(self, mock_connection):
         """Test new_scene handles errors."""
@@ -956,6 +1596,8 @@ class TestSceneOperations:
 
         assert result["status"] == "error"
         assert "Cannot clear scene" in result["message"]
+        assert "backing up" not in result["message"]
+        assert "backup" not in result
 
 
 class TestSerializeScene:
@@ -1781,6 +2423,72 @@ class TestGetNodeInfoExtended:
         assert conn["source_node"] == "/obj/geo1/grid1"
         assert conn["source_output_index"] == 0
 
+    def test_get_node_info_reports_true_source_output_index(self, mock_connection):
+        """A wire from a multi-output SOP reports the real output index (houdini-mcp-6y7).
+
+        inputConnectors() describes ports, not wires, and used to yield a wrong
+        source_output_index whenever the source had more than one output.
+        """
+        from houdini_mcp.tools import get_node_info, list_children
+
+        geo = MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        iso = MockHouNode(path="/obj/geo1/iso1", name="iso1", node_type="iso")
+        # Noise takes its input from iso's *second* output.
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        noise.setInput(0, iso, output_index=1)
+        geo._children = [iso, noise]
+        mock_connection.add_node(geo)
+        mock_connection.add_node(iso)
+        mock_connection.add_node(noise)
+
+        result = get_node_info("/obj/geo1/noise1", include_params=False, include_input_details=True)
+        assert result["input_connections"] == [
+            {"input_index": 0, "source_node": "/obj/geo1/iso1", "source_output_index": 1}
+        ]
+
+        listed = list_children("/obj/geo1", compact=False)
+        noise_row = next(c for c in listed["children"] if c["path"] == "/obj/geo1/noise1")
+        assert noise_row["inputs"] == [
+            {"index": 0, "source_node": "/obj/geo1/iso1", "output_index": 1}
+        ]
+
+    def test_unresolved_indirect_input_skipped_not_whole_fallback(self, mock_connection):
+        """One record with inputNode() None must not drop every wire to the fallback.
+
+        The fallback reports output index 0, so a wire from a multi-output
+        source would lose its real index (houdini-mcp-6y7, PR #42 review).
+        """
+        from houdini_mcp.tools import get_node_info, list_children
+
+        geo = MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        iso = MockHouNode(path="/obj/geo1/iso1", name="iso1", node_type="iso")
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=3)
+        merge.setInput(0, iso, output_index=0)
+        merge.setInput(1, iso, output_index=1)
+        geo._children = [iso, merge]
+        for n in (geo, iso, merge):
+            mock_connection.add_node(n)
+
+        real_connections = merge.inputConnections()
+        unresolved = MagicMock()
+        unresolved.inputIndex.return_value = 2
+        unresolved.outputIndex.return_value = 0
+        unresolved.inputNode.return_value = None
+        merge.inputConnections = lambda: [*real_connections, unresolved]
+
+        result = get_node_info("/obj/geo1/merge1", include_params=False, include_input_details=True)
+        assert result["input_connections"] == [
+            {"input_index": 0, "source_node": "/obj/geo1/iso1", "source_output_index": 0},
+            {"input_index": 1, "source_node": "/obj/geo1/iso1", "source_output_index": 1},
+        ]
+
+        listed = list_children("/obj/geo1", compact=False)
+        row = next(c for c in listed["children"] if c["path"] == "/obj/geo1/merge1")
+        assert row["inputs"] == [
+            {"index": 0, "source_node": "/obj/geo1/iso1", "output_index": 0},
+            {"index": 1, "source_node": "/obj/geo1/iso1", "output_index": 1},
+        ]
+
     def test_get_node_info_without_input_details(self, mock_connection):
         """Test get_node_info without input details."""
         from houdini_mcp.tools import get_node_info
@@ -1965,7 +2673,7 @@ class TestConnectNodes:
 
         grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
         sphere = MockHouNode(path="/obj/geo1/sphere1", name="sphere1", node_type="sphere")
-        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge")
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=2)
 
         mock_connection.add_node(grid)
         mock_connection.add_node(sphere)
@@ -1985,6 +2693,68 @@ class TestConnectNodes:
 
         assert merge._inputs[0] == grid
         assert merge._inputs[1] == sphere
+
+    def test_connect_nodes_refuses_input_index_the_node_lacks(self, mock_connection):
+        """An out-of-range dst_input_index is refused before setInput (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        # A two-input SOP: index 2 does not exist.
+        merge = MockHouNode(path="/obj/geo1/merge1", name="merge1", node_type="merge", num_inputs=2)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(merge)
+
+        result = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/merge1", 2, 0, host="localhost", port=18811
+        )
+
+        assert result["status"] == "error"
+        assert result["error"] == "invalid_input"
+        assert result["node"] == "/obj/geo1/merge1"
+        assert result["dst_input_index"] == 2
+        assert result["available"] == 2
+        assert "0..1" in result["message"]
+        assert merge._inputs == [None, None], "setInput must not have run"
+
+    def test_connect_nodes_refuses_negative_index(self, mock_connection):
+        """Negative indices are refused on either side (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(noise)
+
+        bad_dst = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", -1, 0, host="localhost", port=18811
+        )
+        assert bad_dst["status"] == "error"
+        assert bad_dst["error"] == "invalid_input"
+        assert "dst_input_index" in bad_dst["message"]
+
+        bad_src = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", 0, -1, host="localhost", port=18811
+        )
+        assert bad_src["status"] == "error"
+        assert bad_src["error"] == "invalid_input"
+        assert "src_output_index" in bad_src["message"]
+
+    def test_connect_nodes_refuses_output_index_the_node_lacks(self, mock_connection):
+        """src_output_index beyond the source's outputs is refused (houdini-mcp-n5n)."""
+        from houdini_mcp.tools import connect_nodes
+
+        grid = MockHouNode(path="/obj/geo1/grid1", name="grid1", node_type="grid")
+        noise = MockHouNode(path="/obj/geo1/noise1", name="noise1", node_type="noise", num_inputs=1)
+        mock_connection.add_node(grid)
+        mock_connection.add_node(noise)
+
+        result = connect_nodes(
+            "/obj/geo1/grid1", "/obj/geo1/noise1", 0, 3, host="localhost", port=18811
+        )
+        assert result["status"] == "error"
+        assert result["error"] == "invalid_input"
+        assert result["src_output_index"] == 3
+        assert noise._inputs == [None], "setInput must not have run"
 
 
 class TestDisconnectNodeInput:
@@ -3122,101 +3892,42 @@ class TestConnectionErrorHandling:
         assert result["recoverable"] is True
 
 
-class TestParallelExecution:
-    """Tests for parallel execution utilities."""
+class TestIsConnectionError:
+    """Tests for the is_connection_error predicate."""
 
-    @pytest.mark.asyncio
-    async def test_semaphore_gather_basic(self):
-        """Test basic semaphore_gather functionality."""
-        from houdini_mcp.tools._common import semaphore_gather
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            EOFError(),
+            BrokenPipeError(),
+            ConnectionResetError(),
+            ConnectionRefusedError(),
+            TimeoutError(),
+            socket.gaierror(),
+            OSError(errno.ENETUNREACH, "x"),
+            OSError(errno.EHOSTUNREACH, "x"),
+        ],
+    )
+    def test_transport_failures_are_connection_errors(self, exc):
+        from houdini_mcp.tools._common import is_connection_error
 
-        async def slow_task(n: int) -> int:
-            await asyncio.sleep(0.01)
-            return n * 2
+        assert is_connection_error(exc) is True
 
-        results = await semaphore_gather(slow_task(1), slow_task(2), slow_task(3), max_concurrent=2)
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            FileNotFoundError(2, "x", "/nope"),
+            PermissionError(13, "x"),
+            IsADirectoryError(21, "x"),
+            OSError("no errno"),
+            ValueError("x"),
+            KeyError("x"),
+        ],
+    )
+    def test_local_errors_are_not_connection_errors(self, exc):
+        from houdini_mcp.tools._common import is_connection_error
 
-        assert results == [2, 4, 6]
-
-    @pytest.mark.asyncio
-    async def test_semaphore_gather_limits_concurrency(self):
-        """Test that semaphore limits concurrent executions."""
-
-        from houdini_mcp.tools._common import semaphore_gather
-
-        concurrent_count = 0
-        max_concurrent_seen = 0
-
-        async def track_concurrent(n: int) -> int:
-            nonlocal concurrent_count, max_concurrent_seen
-            concurrent_count += 1
-            max_concurrent_seen = max(max_concurrent_seen, concurrent_count)
-            await asyncio.sleep(0.05)
-            concurrent_count -= 1
-            return n
-
-        # Run 10 tasks with max 3 concurrent
-        await semaphore_gather(*[track_concurrent(i) for i in range(10)], max_concurrent=3)
-
-        # Should never exceed 3 concurrent
-        assert max_concurrent_seen <= 3
-
-    @pytest.mark.asyncio
-    async def test_semaphore_gather_return_exceptions(self):
-        """Test semaphore_gather with return_exceptions=True."""
-        from houdini_mcp.tools._common import semaphore_gather
-
-        async def maybe_fail(n: int) -> int:
-            if n == 2:
-                raise ValueError("Task 2 failed")
-            return n
-
-        results = await semaphore_gather(
-            maybe_fail(1), maybe_fail(2), maybe_fail(3), return_exceptions=True
-        )
-
-        assert results[0] == 1
-        assert isinstance(results[1], ValueError)
-        assert results[2] == 3
-
-    def test_batch_items_basic(self):
-        """Test basic batch_items functionality."""
-        from houdini_mcp.tools._common import batch_items
-
-        items = [1, 2, 3, 4, 5]
-        batches = batch_items(items, 2)
-
-        assert batches == [[1, 2], [3, 4], [5]]
-
-    def test_batch_items_empty(self):
-        """Test batch_items with empty list."""
-        from houdini_mcp.tools._common import batch_items
-
-        batches = batch_items([], 3)
-        assert batches == []
-
-    def test_batch_items_larger_batch_size(self):
-        """Test batch_items when batch size exceeds list length."""
-        from houdini_mcp.tools._common import batch_items
-
-        items = [1, 2, 3]
-        batches = batch_items(items, 10)
-
-        assert batches == [[1, 2, 3]]
-
-    @pytest.mark.asyncio
-    async def test_run_in_executor(self):
-        """Test run_in_executor wraps sync functions."""
-        import time
-
-        from houdini_mcp.tools._common import run_in_executor
-
-        def slow_sync_function(x: int, y: int) -> int:
-            time.sleep(0.01)
-            return x + y
-
-        result = await run_in_executor(slow_sync_function, 5, 3)
-        assert result == 8
+        assert is_connection_error(exc) is False
 
 
 class TestHandleConnectionErrorsDecorator:
@@ -3276,6 +3987,36 @@ class TestHandleConnectionErrorsDecorator:
         assert result["status"] == "error"
         assert result["error_type"] == "connection_error"
         assert result["recoverable"] is True
+
+    def test_decorator_local_os_error_is_not_connection_loss(self):
+        """A local FileNotFoundError must not disconnect a healthy link."""
+        from houdini_mcp.tools._common import handle_connection_errors
+
+        @handle_connection_errors("test_operation")
+        def local_failure():
+            raise FileNotFoundError("/nope/out.png")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = local_failure()
+
+        assert result["status"] == "error"
+        assert result.get("error_type") != "connection_error"
+        mock_disconnect.assert_not_called()
+
+    def test_decorator_network_errno_os_error_is_connection_loss(self):
+        """An OSError with a network errno is still treated as connection loss."""
+        from houdini_mcp.tools._common import handle_connection_errors
+
+        @handle_connection_errors("test_operation")
+        def network_failure():
+            raise OSError(errno.ENETUNREACH, "Network unreachable")
+
+        with patch("houdini_mcp.tools._common.disconnect") as mock_disconnect:
+            result = network_failure()
+
+        assert result["status"] == "error"
+        assert result["error_type"] == "connection_error"
+        mock_disconnect.assert_called_once()
 
     def test_decorator_handles_generic_exception(self):
         """Test decorator handles generic exceptions with traceback."""

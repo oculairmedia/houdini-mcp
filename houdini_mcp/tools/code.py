@@ -30,8 +30,8 @@ import logging
 import os
 import threading
 import traceback
-from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from types import CodeType
 from typing import Any
 
 from ._common import (
@@ -45,6 +45,7 @@ from ._common import (
     ensure_connected,
     handle_connection_errors,
 )
+from ._thread_output import capture_thread_output
 
 logger = logging.getLogger("houdini_mcp.tools.code")
 
@@ -97,7 +98,7 @@ def _resolve_undo_primitive(hou: Any) -> Any | None:
 
 
 def _run_code_thread(
-    code: str,
+    compiled: CodeType,
     hou: Any,
     stdout_capture: StringIO,
     stderr_capture: StringIO,
@@ -107,11 +108,36 @@ def _run_code_thread(
     """Execute user code, capturing stdout/stderr and any exception."""
     try:
         exec_globals = {"hou": hou, "__builtins__": builtins.__dict__}
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-            exec(code, exec_globals)
+        with capture_thread_output(stdout_capture, stderr_capture):
+            exec(compiled, exec_globals)
     except Exception as e:  # noqa: BLE001 - surfaced to caller as an error result
         exec_exception[0] = e
         exec_traceback[0] = traceback.format_exc()
+
+
+def _output_fields(
+    stdout_text: str,
+    stderr_text: str,
+    max_stdout_size: int,
+    max_stderr_size: int,
+) -> dict[str, Any]:
+    """Build stdout/stderr result fields, flagging any truncated stream.
+
+    A truncated stream always carries both ``<name>_truncated`` and
+    ``<name>_warning``; the keys are absent when nothing was truncated. Shared
+    by every execute_code result path so callers see one shape.
+    """
+    fields: dict[str, Any] = {}
+    for name, text, limit in (
+        ("stdout", stdout_text, max_stdout_size),
+        ("stderr", stderr_text, max_stderr_size),
+    ):
+        value, truncated = _truncate_output(text, limit)
+        fields[name] = value
+        if truncated:
+            fields[f"{name}_truncated"] = True
+            fields[f"{name}_warning"] = f"{name} truncated to {limit} bytes"
+    return fields
 
 
 def _build_audit(
@@ -406,6 +432,29 @@ def execute_code(
             hashlib.sha256(code.encode("utf-8", "replace")).hexdigest(),
         )
 
+    # Compile exactly once, after every static gate has passed, so the code
+    # object that runs is the program the gates approved. Syntax errors are
+    # reported before connecting to Houdini.
+    try:
+        compiled = compile(code, "<execute_code>", "exec")
+    except SyntaxError as e:
+        return {
+            "status": "error",
+            "message": f"Syntax error: {e.msg} (line {e.lineno})",
+            "policy": policy,
+            "traceback": traceback.format_exc(),
+            "audit": _build_audit(
+                code=code,
+                policy=policy,
+                allow_dangerous=allow_dangerous,
+                allow_heavy_geometry=allow_heavy_geometry,
+                bypass_config_enabled=bypass_config,
+                dangerous_patterns=dangerous_patterns,
+                heavy_geometry_patterns=heavy_geometry_patterns,
+                blocked_reason="syntax_error",
+            ),
+        }
+
     # --- Connect and prepare execution --------------------------------------
     hou = ensure_connected(host, port)
     undos = _resolve_undo_primitive(hou)
@@ -426,7 +475,7 @@ def execute_code(
             try:
                 with undos.group(_UNDO_GROUP_LABEL):
                     _run_code_thread(
-                        code,
+                        compiled,
                         hou,
                         stdout_capture,
                         stderr_capture,
@@ -439,7 +488,7 @@ def execute_code(
                     exec_traceback[0] = traceback.format_exc()
             return
         _run_code_thread(
-            code,
+            compiled,
             hou,
             stdout_capture,
             stderr_capture,
@@ -477,8 +526,12 @@ def execute_code(
             "status": "error",
             "message": f"Execution timeout: code did not complete within {timeout} seconds",
             "policy": policy,
-            "stdout": stdout_capture.getvalue()[:max_stdout_size],
-            "stderr": stderr_capture.getvalue()[:max_stderr_size],
+            **_output_fields(
+                stdout_capture.getvalue(),
+                stderr_capture.getvalue(),
+                max_stdout_size,
+                max_stderr_size,
+            ),
             "timeout": timeout,
             "warning": warning,
             "rollback": {
@@ -519,41 +572,33 @@ def execute_code(
 
     # --- Exception during execution -----------------------------------------
     if exec_exception[0] is not None:
-        stdout_val, stdout_truncated = _truncate_output(stdout_capture.getvalue(), max_stdout_size)
-        stderr_val, stderr_truncated = _truncate_output(stderr_capture.getvalue(), max_stderr_size)
         error_result: dict[str, Any] = {
             "status": "error",
             "message": str(exec_exception[0]),
             "traceback": exec_traceback[0],
-            "stdout": stdout_val,
-            "stderr": stderr_val,
+            **_output_fields(
+                stdout_capture.getvalue(),
+                stderr_capture.getvalue(),
+                max_stdout_size,
+                max_stderr_size,
+            ),
             "policy": policy,
             "audit": audit,
         }
-        if stdout_truncated:
-            error_result["stdout_truncated"] = True
-        if stderr_truncated:
-            error_result["stderr_truncated"] = True
         return error_result
 
     # --- Success -------------------------------------------------------------
-    stdout_val, stdout_truncated = _truncate_output(stdout_capture.getvalue(), max_stdout_size)
-    stderr_val, stderr_truncated = _truncate_output(stderr_capture.getvalue(), max_stderr_size)
-
     result = {
         "status": "success",
-        "stdout": stdout_val,
-        "stderr": stderr_val,
+        **_output_fields(
+            stdout_capture.getvalue(),
+            stderr_capture.getvalue(),
+            max_stdout_size,
+            max_stderr_size,
+        ),
         "policy": policy,
         "audit": audit,
     }
-
-    if stdout_truncated:
-        result["stdout_truncated"] = True
-        result["stdout_warning"] = f"stdout truncated to {max_stdout_size} bytes"
-    if stderr_truncated:
-        result["stderr_truncated"] = True
-        result["stderr_warning"] = f"stderr truncated to {max_stderr_size} bytes"
 
     if capture_diff:
         _after_scene = _serialize_scene_state(hou)

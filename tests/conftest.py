@@ -7,6 +7,32 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+class MockNodeConnection:
+    """A wired input, with the hou.NodeConnection query methods."""
+
+    def __init__(
+        self, node: "MockHouNode", input_index: int, source: "MockHouNode", output_index: int
+    ):
+        self._node = node
+        self._input_index = input_index
+        self._source = source
+        self._output_index = output_index
+
+    def inputNode(self) -> "MockHouNode":
+        """Upstream node supplying this input, as in hou.NodeConnection."""
+        return self._source
+
+    def inputIndex(self) -> int:
+        return self._input_index
+
+    def outputNode(self) -> "MockHouNode":
+        """Downstream node receiving this input."""
+        return self._node
+
+    def outputIndex(self) -> int:
+        return self._output_index
+
+
 class MockHouNode:
     """Mock Houdini node object."""
 
@@ -18,6 +44,7 @@ class MockHouNode:
         type_description: str = "Geometry",
         children: list["MockHouNode"] | None = None,
         params: dict[str, Any] | None = None,
+        num_inputs: int | None = None,
     ):
         self._path = path
         self._name = name
@@ -27,7 +54,12 @@ class MockHouNode:
         self._params: dict[str, Any] = (
             params if params is not None else {"tx": 0.0, "ty": 0.0, "tz": 0.0}
         )
+        # Connector count the node type exposes. None keeps the legacy
+        # grow-on-wire behavior; an int lets tests exercise range checks.
+        self._num_inputs: int | None = num_inputs
         self._inputs: list[Any] = []
+        # input index -> source output index for each wired input.
+        self._input_output_index: dict[int, int] = {}
         self._outputs: list[Any] = []
         self._display_flag = True
         self._render_flag = True
@@ -98,8 +130,20 @@ class MockHouNode:
     def outputs(self) -> list[Any]:
         return self._outputs
 
+    def outputConnectors(self) -> list[tuple]:
+        """Every hou.Node exposes at least output 0; SOPs typically one."""
+        return [(0, 0)]
+
     def inputConnectors(self) -> list[tuple]:
-        """Return list of (input_index, output_index) tuples for each input."""
+        """Return list of (input_index, output_index) tuples for each input.
+
+        Like real hou, reports the type's full connector list whether or not
+        each input is wired. ``num_inputs`` declares the count explicitly;
+        otherwise every SOP is assumed to expose at least input 0.
+        """
+        declared = self._num_inputs if self._num_inputs is not None else 1
+        while len(self._inputs) < declared:
+            self._inputs.append(None)
         connectors = []
         for idx, inp in enumerate(self._inputs):
             if inp is not None:
@@ -188,7 +232,12 @@ class MockHouNode:
                 }
             )
 
-        new_node = MockHouNode(path=new_path, name=new_name, node_type=node_type, params=params)
+        # Multi-input types declare their connector count so range checks
+        # behave as they do against real hou.
+        num_inputs = {"merge": 8, "blend": 2, "switch": 2}.get(node_type)
+        new_node = MockHouNode(
+            path=new_path, name=new_name, node_type=node_type, params=params, num_inputs=num_inputs
+        )
         new_node._parent = self  # Set parent reference
         self._children.append(new_node)
         return new_node
@@ -229,10 +278,24 @@ class MockHouNode:
 
         # Set new connection
         self._inputs[input_index] = source_node
+        # Record the wire's source output index so inputConnections() can
+        # report it the way real hou.NodeConnection.outputIndex() does.
+        if source_node is None:
+            self._input_output_index.pop(input_index, None)
+        else:
+            self._input_output_index[input_index] = output_index
 
         # Update source node's outputs
         if source_node is not None and self not in source_node._outputs:
             source_node._outputs.append(self)
+
+    def inputConnections(self) -> list["MockNodeConnection"]:
+        """Wired inputs as connection records, like hou.Node.inputConnections()."""
+        return [
+            MockNodeConnection(self, idx, src, self._input_output_index.get(idx, 0))
+            for idx, src in enumerate(self._inputs)
+            if src is not None
+        ]
 
     def cookState(self) -> MagicMock:
         """Return cook state enum."""
@@ -366,6 +429,9 @@ class MockHouModule:
         self.hipFile.saveAndBackup = MagicMock()
         self.hipFile.load = MagicMock()
         self.hipFile.clear = MagicMock()
+        # Unsaved-change state is False unless a test sets it; a bare
+        # MagicMock would be truthy and make every scene tool back up.
+        self.hipFile.hasUnsavedChanges = MagicMock(return_value=False)
 
         # Mock cookState enum
         self.cookState = MagicMock()

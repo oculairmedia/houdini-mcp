@@ -8,7 +8,7 @@ By using hscript commands, we can fetch hundreds of node properties in a single
 round-trip, achieving 100-800x speedups on large scenes.
 
 Usage:
-    from houdini_mcp.tools.hscript import HscriptBatch
+    from houdini_mcp.adapters.hscript_batch import HscriptBatch
 
     # Get a batch helper connected to Houdini
     batch = HscriptBatch(hou)
@@ -22,7 +22,7 @@ Usage:
 import logging
 from typing import Any
 
-logger = logging.getLogger("houdini_mcp.tools.hscript")
+logger = logging.getLogger("houdini_mcp.adapters.hscript_batch")
 
 
 class HscriptBatch:
@@ -53,7 +53,7 @@ class HscriptBatch:
         else:
             # Try to get connection from connection manager
             try:
-                from ._common import get_connection
+                from ..connection import get_connection
 
                 self._conn = get_connection()
             except ImportError:
@@ -680,49 +680,3 @@ _batch_result = _stdout.getvalue()
         indent = " " * spaces
         lines = code.strip().split("\n")
         return "\n".join(indent + line for line in lines)
-
-
-# =============================================================================
-# Convenience Functions
-# =============================================================================
-
-
-def get_batch(hou: Any) -> HscriptBatch:
-    """
-    Get an HscriptBatch instance.
-
-    Args:
-        hou: The hou module
-
-    Returns:
-        HscriptBatch instance
-    """
-    return HscriptBatch(hou)
-
-
-def fast_list_paths(hou: Any, root_path: str = "/obj") -> list[str]:
-    """
-    Convenience function to list all paths under a root.
-
-    Args:
-        hou: The hou module
-        root_path: Root path to enumerate
-
-    Returns:
-        List of all node paths
-    """
-    return HscriptBatch(hou).list_all_paths(root_path)
-
-
-def fast_get_scene_tree(hou: Any, root_path: str = "/obj") -> list[dict[str, Any]]:
-    """
-    Convenience function to get scene tree.
-
-    Args:
-        hou: The hou module
-        root_path: Root path to enumerate
-
-    Returns:
-        Hierarchical scene tree
-    """
-    return HscriptBatch(hou).get_scene_tree(root_path)

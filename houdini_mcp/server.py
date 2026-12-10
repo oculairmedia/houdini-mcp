@@ -5,20 +5,28 @@ import os
 from typing import Any, Literal
 
 from fastmcp import FastMCP
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import tools
-from .connection import ensure_connected, get_connection_info, is_connected, ping
-from .tools._common import apply_response_cap
+from . import application, tools
+from .http_guard import HostOriginGuard, allowed_hosts_from_env
 
-# Configure logging
-log_level = os.getenv("LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    level=getattr(logging, log_level, logging.INFO),
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
 logger = logging.getLogger("houdini_mcp.server")
+
+
+def configure_logging(level: str | None = None) -> str:
+    """Configure root logging for a server process; returns the effective level name."""
+    name = (level or os.getenv("LOG_LEVEL") or "INFO").upper()
+    numeric = logging.getLevelName(name)
+    if not isinstance(numeric, int):
+        name, numeric = "INFO", logging.INFO
+    logging.basicConfig(
+        level=numeric,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    return name
+
 
 # Environment configuration
 HOUDINI_HOST = os.getenv("HOUDINI_HOST", "localhost")
@@ -141,20 +149,18 @@ def execute_code(
         if output exceeded size limits.
         If dangerous patterns detected and not allowed, returns error with detected patterns.
     """
-    return apply_response_cap(
-        tools.execute_code(
-            code=code,
-            capture_diff=capture_diff,
-            max_stdout_size=max_stdout_size,
-            max_stderr_size=max_stderr_size,
-            max_diff_nodes=max_diff_nodes,
-            timeout=timeout,
-            allow_dangerous=allow_dangerous,
-            allow_heavy_geometry=allow_heavy_geometry,
-            policy=policy,
-            host=HOUDINI_HOST,
-            port=HOUDINI_PORT,
-        )
+    return application.execute_code(
+        code,
+        capture_diff,
+        max_stdout_size,
+        max_stderr_size,
+        max_diff_nodes,
+        timeout,
+        allow_dangerous,
+        allow_heavy_geometry,
+        policy,
+        HOUDINI_HOST,
+        HOUDINI_PORT,
     )
 
 
@@ -306,13 +312,9 @@ async def serialize_scene(
         Dict with scene structure, optionally with ai_summary field containing
         insights about organization, complexity, and optimization opportunities.
     """
-    result = tools.serialize_scene(root_path, include_params, 10, HOUDINI_HOST, HOUDINI_PORT)
-
-    # Apply AI summarization if requested or if scene is very large
-    if summarize or tools.should_summarize(result):
-        result = await tools.summarize_scene(result)
-
-    return result
+    return await application.serialize_scene(
+        root_path, include_params, summarize, HOUDINI_HOST, HOUDINI_PORT
+    )
 
 
 @mcp.tool()
@@ -650,10 +652,12 @@ def set_render_settings(
 
     Returns:
         Dict with:
-        - status: "success", "partial", or "error"
+        - status: "success" or "error"
         - rop_path: Path to the ROP
         - updated: List of parameters that were updated
-        - failed: List of parameters that failed to update
+        - failed: List of parameters that were not applied, each with a
+          "name" and a "reason" (status is "error" if this is non-empty;
+          settings that did apply stay applied)
 
     Examples:
         set_render_settings("/out/karma1", {"samplesperpixel": 64, "engine": "xpu"})
@@ -730,20 +734,9 @@ async def find_error_nodes(
         find_error_nodes(include_warnings=False)  # Only errors, no warnings
         find_error_nodes(summarize=True)  # Get AI triage of errors
     """
-    result = tools.find_error_nodes(
-        root_path,
-        include_warnings,
-        max_results,
-        HOUDINI_HOST,
-        HOUDINI_PORT,
-        _defer_cap=True,
+    return await application.find_error_nodes(
+        root_path, include_warnings, max_results, summarize, HOUDINI_HOST, HOUDINI_PORT
     )
-
-    # Apply AI summarization if requested or if many errors found
-    if summarize or (result.get("error_count", 0) > 5):
-        result = await tools.summarize_errors(result)
-
-    return apply_response_cap(result)
 
 
 @mcp.tool()
@@ -754,24 +747,7 @@ def check_connection() -> dict[str, Any]:
     Returns connection status, Houdini version, build info, and current hip file.
     Attempts to connect if not already connected.
     """
-    try:
-        # First try a quick ping
-        if not is_connected():
-            # Try to connect
-            ensure_connected(HOUDINI_HOST, HOUDINI_PORT)
-
-        # Get detailed connection info
-        info = get_connection_info(HOUDINI_HOST, HOUDINI_PORT)
-        info["status"] = "connected" if info["connected"] else "disconnected"
-        return info
-
-    except Exception as e:
-        return {
-            "status": "disconnected",
-            "host": HOUDINI_HOST,
-            "port": HOUDINI_PORT,
-            "error": str(e),
-        }
+    return application.check_connection(HOUDINI_HOST, HOUDINI_PORT)
 
 
 @mcp.tool()
@@ -782,13 +758,7 @@ def ping_houdini() -> dict[str, Any]:
     Returns True if Houdini RPC server is reachable.
     Does not maintain a persistent connection.
     """
-    reachable = ping(HOUDINI_HOST, HOUDINI_PORT)
-    return {
-        "status": "success" if reachable else "error",
-        "reachable": reachable,
-        "host": HOUDINI_HOST,
-        "port": HOUDINI_PORT,
-    }
+    return application.ping_houdini(HOUDINI_HOST, HOUDINI_PORT)
 
 
 @mcp.tool()
@@ -985,21 +955,15 @@ async def get_geo_summary(
         # Full detail for verification with AI summary
         get_geo_summary("/obj/geo1/noise1", max_sample_points=200, summarize=True)
     """
-    result = tools.get_geo_summary(
+    return await application.get_geo_summary(
         node_path,
         max_sample_points,
         include_attributes,
         include_groups,
+        summarize,
         HOUDINI_HOST,
         HOUDINI_PORT,
-        _defer_cap=True,
     )
-
-    # Apply AI summarization if requested or if response is very large
-    if summarize or tools.should_summarize(result):
-        result = await tools.summarize_geometry(result)
-
-    return apply_response_cap(result)
 
 
 @mcp.tool()
@@ -1270,50 +1234,7 @@ def manage_cache(action: str = "stats") -> dict[str, Any]:
         manage_cache("invalidate")  # Clear caches
         manage_cache("warmup")  # Pre-populate caches
     """
-    import time
-
-    if action == "stats":
-        return {
-            "status": "success",
-            "action": "stats",
-            "caches": tools.get_cache_stats(),
-        }
-
-    elif action == "invalidate":
-        tools.invalidate_all_caches()
-        return {
-            "status": "success",
-            "action": "invalidate",
-            "message": "All caches invalidated. Data will be refreshed on next access.",
-        }
-
-    elif action == "warmup":
-        start = time.time()
-        try:
-            hou = ensure_connected(HOUDINI_HOST, HOUDINI_PORT)
-            # Populate node type cache
-            tools.node_type_cache.get_all_types(hou, HOUDINI_HOST, HOUDINI_PORT)
-            elapsed_ms = (time.time() - start) * 1000
-            return {
-                "status": "success",
-                "action": "warmup",
-                "message": "Caches warmed up successfully",
-                "warmup_time_ms": round(elapsed_ms, 1),
-                "caches": tools.get_cache_stats(),
-            }
-        except Exception as e:
-            return {
-                "status": "error",
-                "action": "warmup",
-                "message": f"Failed to warm up caches: {str(e)}",
-            }
-
-    else:
-        return {
-            "status": "error",
-            "action": action,
-            "message": f"Unknown action: {action}. Valid actions: stats, invalidate, warmup",
-        }
+    return application.manage_cache(action, HOUDINI_HOST, HOUDINI_PORT)
 
 
 @mcp.tool()
@@ -1453,11 +1374,17 @@ def render_node_network(
     return tools.render_node_network(node_path, fit_contents, HOUDINI_HOST, HOUDINI_PORT)
 
 
-def run_server(transport: str = "http", port: int = 3055) -> None:
-    """Run the MCP server."""
-    logger.info(f"Starting Houdini MCP Server on {transport}://0.0.0.0:{port}")
+def run_server(transport: str = "http", port: int = 3055, host: str | None = None) -> None:
+    """Run the MCP server.
+
+    The HTTP bind address is `host` if given, else the MCP_HOST environment
+    variable (read at call time) if set and non-empty, else loopback.
+    """
+    level = configure_logging()
+    bind_host = host or os.environ.get("MCP_HOST", "").strip() or "127.0.0.1"
+    logger.info(f"Starting Houdini MCP Server on {transport}://{bind_host}:{port}")
     logger.info(f"Houdini connection target: {HOUDINI_HOST}:{HOUDINI_PORT}")
-    logger.info(f"Log level: {log_level}")
+    logger.info(f"Log level: {level}")
 
     # Cast transport to literal type for FastMCP
     transport_literal: Literal["stdio", "http", "sse", "streamable-http"] = "http"
@@ -1467,7 +1394,14 @@ def run_server(transport: str = "http", port: int = 3055) -> None:
     if transport_literal == "stdio":
         mcp.run(transport=transport_literal, show_banner=False)
     else:
-        mcp.run(transport=transport_literal, host="0.0.0.0", port=port)
+        allowed = allowed_hosts_from_env(bind_host)
+        logger.info(f"Allowed Host/Origin names: {sorted(allowed)}")
+        mcp.run(
+            transport=transport_literal,
+            host=bind_host,
+            port=port,
+            middleware=[Middleware(HostOriginGuard, allowed_hosts=allowed)],
+        )
 
 
 if __name__ == "__main__":

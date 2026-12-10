@@ -619,6 +619,67 @@ class TestSetRenderSettings:
         assert result["status"] == "error"
         assert "not found" in result["message"]
 
+    def _add_rop(self, mock_connection):
+        from tests.conftest import MockHouNode
+
+        rop = MockHouNode(
+            path="/out/karma1",
+            name="karma1",
+            node_type="karma",
+            params={"samplesperpixel": 16, "engine": "cpu"},
+        )
+        mock_connection.add_node(rop)
+        return rop
+
+    def test_all_valid_settings_succeed(self, mock_connection):
+        """All settings applied -> success with no failures and a message."""
+        from houdini_mcp.tools import set_render_settings
+
+        rop = self._add_rop(mock_connection)
+        result = set_render_settings(
+            "/out/karma1", {"samplesperpixel": 64, "engine": "xpu"}, host="localhost", port=18811
+        )
+
+        assert result["status"] == "success"
+        assert result["failed"] == []
+        assert [u["name"] for u in result["updated"]] == ["samplesperpixel", "engine"]
+        assert "2" in result["message"] and "/out/karma1" in result["message"]
+        assert rop._params["samplesperpixel"] == 64
+
+    def test_unknown_setting_reports_error(self, mock_connection):
+        """One valid + one unknown setting -> error, valid one still applied."""
+        from houdini_mcp.tools import set_render_settings
+
+        rop = self._add_rop(mock_connection)
+        result = set_render_settings(
+            "/out/karma1",
+            {"samplesperpixel": 64, "nosuchparm": 1},
+            host="localhost",
+            port=18811,
+        )
+
+        assert result["status"] == "error"
+        assert result["status"] != "partial"
+        assert result["updated"] == [{"name": "samplesperpixel", "value": 64}]
+        assert result["failed"] == [{"name": "nosuchparm", "reason": "Parameter not found"}]
+        assert "1 of 2" in result["message"]
+        assert rop.parm("samplesperpixel").eval() == 64
+
+    def test_set_exception_reported_as_failure(self, mock_connection):
+        """A parm.set() that raises is listed in failed with its reason."""
+        from houdini_mcp.tools import set_render_settings
+
+        rop = self._add_rop(mock_connection)
+
+        def _boom(_v):
+            raise RuntimeError("locked")
+
+        rop.parm("engine").set = _boom
+        result = set_render_settings("/out/karma1", {"engine": "xpu"}, host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["failed"] == [{"name": "engine", "reason": "locked"}]
+
 
 class TestCreateRenderNode:
     """Tests for create_render_node function."""
@@ -644,6 +705,69 @@ class TestCreateRenderNode:
         result = create_render_node("karma", host="localhost", port=18811)
         assert result["status"] == "error"
         assert "/out" in result["message"] or "Cannot find" in result["message"]
+
+    def _add_out(self, mock_connection):
+        from tests.conftest import MockHouNode
+
+        out = MockHouNode(path="/out", name="out", node_type="out")
+        mock_connection.add_node(out)
+        return out
+
+    def test_unknown_setting_reports_error_but_keeps_rop(self, mock_connection):
+        """Unknown setting -> error, yet the created ROP and applied settings are reported."""
+        from houdini_mcp.tools import create_render_node
+
+        out = self._add_out(mock_connection)
+        # createNode gives the mock only tx/ty/tz; add a real ROP parm.
+        original = out.createNode
+
+        def _create(node_type, name=None):
+            node = original(node_type, name)
+            node._params["samplesperpixel"] = 16
+            return node
+
+        out.createNode = _create
+
+        result = create_render_node(
+            "karma",
+            "hero",
+            {"samplesperpixel": 64, "nosuchparm": 1},
+            host="localhost",
+            port=18811,
+        )
+
+        assert result["status"] == "error"
+        assert result["rop_path"] == "/out/hero"
+        assert result["rop_type"] == "karma"
+        assert result["settings_applied"] == [{"name": "samplesperpixel", "value": 64}]
+        assert result["settings_failed"] == [
+            {"name": "nosuchparm", "reason": "Parameter not found"}
+        ]
+        assert "Created /out/hero" in result["message"]
+        assert "1 setting(s) failed" in result["message"]
+
+    def test_all_valid_settings_succeed(self, mock_connection):
+        """All settings applied -> success and no settings_failed key."""
+        from houdini_mcp.tools import create_render_node
+
+        out = self._add_out(mock_connection)
+        original = out.createNode
+
+        def _create(node_type, name=None):
+            node = original(node_type, name)
+            node._params["samplesperpixel"] = 16
+            return node
+
+        out.createNode = _create
+
+        result = create_render_node(
+            "karma", "hero", {"samplesperpixel": 64}, host="localhost", port=18811
+        )
+
+        assert result["status"] == "success"
+        assert result["rop_path"] == "/out/hero"
+        assert result["settings_applied"] == [{"name": "samplesperpixel", "value": 64}]
+        assert "settings_failed" not in result
 
 
 class TestKarmaEngineParameter:
