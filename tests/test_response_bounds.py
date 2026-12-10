@@ -661,6 +661,53 @@ class TestGenericPayloadPreservation:
         assert result["stdout_truncated"] is True
         assert _json_size(result) <= 1800
 
+    def test_pre_truncated_stream_flags_survive_rebuild(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {
+                "status": "error",
+                "stdout": "x" * 100,
+                "stdout_truncated": True,
+                "stdout_warning": "stdout truncated to 100 bytes",
+                "stderr": "e" * 30000,
+            }
+        )
+        assert result["stdout"] == "x" * 100
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+        assert result["stderr_truncated"] is True
+        assert result["stderr_warning"] == "stderr truncated by response cap"
+        assert _json_size(result) <= 16 * 1024
+
+    def test_stream_cut_by_cap_gets_flag_and_warning(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap({"status": "success", "stdout": "y" * 30000})
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated by response cap"
+        assert "stderr_truncated" not in result
+        assert _json_size(result) <= 16 * 1024
+
+    def test_minimal_fallback_keeps_stream_truncation_flag(self):
+        from houdini_mcp.tools._common import apply_response_cap
+
+        result = apply_response_cap(
+            {
+                "status": "success",
+                "stdout": "x" * 100,
+                "stdout_truncated": True,
+                "stdout_warning": "stdout truncated to 100 bytes",
+                "blob": "z" * 40000,
+                "message": "m" * 40000,
+            },
+            max_bytes=1000,
+        )
+        assert result["_truncated"] is True
+        assert "stdout" not in result
+        assert result["stdout_truncated"] is True
+        assert _json_size(result) <= 1000
+
     def test_single_oversized_parameter_keeps_identity(self):
         from houdini_mcp.tools._common import apply_response_cap
 

@@ -208,6 +208,9 @@ def paginate_list(
     return result
 
 
+_STREAM_FIELDS = ("stdout", "stderr")
+
+
 def apply_response_cap(
     data: dict[str, Any],
     max_bytes: int = DEFAULT_RESPONSE_CAP_BYTES,
@@ -287,6 +290,15 @@ def apply_response_cap(
         if field in data:
             result[field] = data[field]
 
+    # Carry over stream truncation flags/warnings that the tool already set
+    # (execute_code) so the client can still tell WHICH stream was cut. They
+    # are added before the text payloads so they count toward the byte budget.
+    for stream in _STREAM_FIELDS:
+        for suffix in ("truncated", "warning"):
+            key = f"{stream}_{suffix}"
+            if key in data:
+                result[key] = data[key]
+
     # Preserve bounded textual payloads used by execute_code and help tools.
     for field in ("stdout", "stderr", "traceback", "description"):
         value = data.get(field)
@@ -297,6 +309,8 @@ def apply_response_cap(
         if len(encoded) > available:
             value = encoded[:available].decode("utf-8", errors="ignore") + "…"
             result[f"{field}_truncated"] = True
+            if field in _STREAM_FIELDS:
+                result.setdefault(f"{field}_warning", f"{field} truncated by response cap")
         result[field] = value
 
     # Try to preserve data fields (arrays, nested objects) within budget
@@ -444,6 +458,20 @@ def apply_response_cap(
                     test_json = json.dumps(test_minimal, ensure_ascii=False)
                     if len(test_json.encode("utf-8")) <= max_bytes:
                         minimal[field] = data[field]
+                except Exception:
+                    pass
+
+        # Keep the cheap per-stream truncation booleans (never the stream text)
+        # so even the smallest response says which streams were cut.
+        for stream in _STREAM_FIELDS:
+            key = f"{stream}_truncated"
+            if key in data:
+                try:
+                    test_minimal = dict(minimal)
+                    test_minimal[key] = data[key]
+                    test_json = json.dumps(test_minimal, ensure_ascii=False)
+                    if len(test_json.encode("utf-8")) <= max_bytes:
+                        minimal[key] = data[key]
                 except Exception:
                     pass
 
