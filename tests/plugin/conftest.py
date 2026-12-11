@@ -83,27 +83,46 @@ class FakeThreadedServer:
     def start(self) -> None:
         self.started = True
 
+        # Capture the socket once: close() may null self._sock at any moment.
+        sock = self._sock
+
         def _serve() -> None:
+            if sock is None:
+                return
             while not self._closed:
                 try:
-                    self._sock.settimeout(0.1)
-                    conn, _ = self._sock.accept()
+                    sock.settimeout(0.1)
+                    conn, _ = sock.accept()
                     conn.close()
                 except (TimeoutError, OSError):
                     if self._closed:
                         return
 
-        self._thread = threading.Thread(target=_serve, daemon=True)
-        self._thread.start()
+        # Publish the thread only once it is running: close() may be called
+        # from another thread and join() raises on an unstarted thread.
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+        self._thread = thread
 
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         if self._sock is not None:
+            try:
+                # Wake a thread blocked in accept() so join() returns promptly.
+                self._sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self._sock.close()
             except OSError:
                 pass
-            self._sock = None
+        # Stop the serving thread before releasing the socket reference.
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+        self._sock = None
 
 
 class _FakeLogger:
