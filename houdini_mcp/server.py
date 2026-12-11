@@ -1211,9 +1211,9 @@ def manage_cache(action: str = "stats") -> dict[str, Any]:
     """
     Manage the Houdini MCP cache system.
 
-    The cache stores frequently-accessed data like node types and parameter
-    schemas to improve performance. Node types are cached on first access
-    and subsequent calls are instant.
+    The cache stores frequently-accessed data like node types to improve
+    performance. Node types are cached on first access and subsequent calls
+    are instant.
 
     Args:
         action: Cache action to perform:
@@ -1224,7 +1224,7 @@ def manage_cache(action: str = "stats") -> dict[str, Any]:
     Returns:
         Dict with cache information including:
         - action: The action that was performed
-        - For "stats": Cache statistics for node_types and parameter_schemas
+        - For "stats": Cache statistics for node_types
         - For "invalidate": Confirmation message
         - For "warmup": Warmup timing and entry counts
 

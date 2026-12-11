@@ -274,3 +274,17 @@ class TestPartialStandardPopulationIsAFailedRefresh:
         assert {"category": "Sop", "name": "box", "description": "Box"} in result
         assert node_type_cache.is_valid() is True
         assert node_type_cache.is_stale() is False
+
+
+class TestCacheStatsAndInvalidation:
+    def test_stats_report_only_the_node_type_cache(self):
+        assert set(cache_module.get_cache_stats()) == {"node_types"}
+
+    def test_invalidate_all_caches_invalidates_the_node_type_cache(self, fresh_cache):
+        with patch.object(cache_module.NodeTypeCache, "_populate", _fake_populate([SPHERE])):
+            node_type_cache.get_all_types(hou=None)
+        assert node_type_cache.is_valid() is True
+
+        cache_module.invalidate_all_caches()
+
+        assert node_type_cache.is_valid() is False
