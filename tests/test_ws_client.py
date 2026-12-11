@@ -490,6 +490,90 @@ class TestCommandsAndQueues:
         connect_core(core)
         # Only the two most recent survive.
 
+    def _kept_ids(self, core):
+        return [f["request_id"] for f in core._command_queue]
+
+    def test_disconnect_requeue_trims_backlog_to_cap(self):
+        core = WSClientCore(make_config(max_command_queue=4))
+        connect_core(core)
+        old = [core.send_command({"op": i}) for i in range(4)]
+        core.drain()
+        assert sorted(core.pending_request_ids) == old
+        recent = [core.send_command({"op": 10 + i}) for i in range(4)]
+        assert core.command_backlog == 4
+
+        actions = core.on_socket_closed("reset")
+
+        assert core.command_backlog == 4
+        assert self._kept_ids(core) == recent  # oldest (previously pending) dropped
+        assert core.pending_request_ids == ()
+        dropped = [
+            a.telemetry
+            for a in actions
+            if a.type == ActionType.TELEMETRY
+            and a.telemetry["event"] == "commands_dropped_on_requeue"
+        ]
+        assert len(dropped) == 1
+        assert dropped[0]["count"] == 4
+        assert sorted(dropped[0]["request_ids"]) == old
+
+    def test_disconnect_requeue_partial_trim_drops_oldest_first(self):
+        core = WSClientCore(make_config(max_command_queue=4))
+        connect_core(core)
+        old = [core.send_command({"op": i}) for i in range(3)]
+        core.drain()
+        recent = [core.send_command({"op": 10 + i}) for i in range(3)]
+
+        actions = core.on_socket_closed()
+
+        assert core.command_backlog == 4
+        assert sorted(self._kept_ids(core)) == sorted(old[2:] + recent)
+        assert "commands_dropped_on_requeue" in telemetry_events(actions)
+
+    def test_disconnect_requeue_that_fits_is_not_trimmed(self):
+        core = WSClientCore(make_config(max_command_queue=4))
+        connect_core(core)
+        old = [core.send_command({"op": i}) for i in range(2)]
+        core.drain()
+        newer = core.send_command({"op": 9})
+
+        actions = core.on_socket_closed()
+
+        assert core.command_backlog == 3
+        kept = self._kept_ids(core)
+        assert set(kept[:2]) == set(old)  # requeued frames sit in front
+        assert kept[2] == newer
+        assert "commands_dropped_on_requeue" not in telemetry_events(actions)
+
+    def test_disconnect_requeue_unbounded_queue_is_not_trimmed(self):
+        core = WSClientCore(make_config(max_command_queue=0))
+        connect_core(core)
+        for i in range(5):
+            core.send_command({"op": i})
+        core.drain()
+        for i in range(5):
+            core.send_command({"op": 10 + i})
+
+        actions = core.on_socket_closed()
+
+        assert core.command_backlog == 10
+        assert "commands_dropped_on_requeue" not in telemetry_events(actions)
+
+    def test_drop_telemetry_reported_when_reconnect_budget_exhausted(self):
+        core = WSClientCore(make_config(max_command_queue=2, max_reconnect_attempts=1))
+        connect_core(core)
+        for i in range(2):
+            core.send_command({"op": i})
+        core.drain()
+        for i in range(2):
+            core.send_command({"op": 10 + i})
+
+        actions = core.on_socket_closed()
+
+        assert core.state == ConnectionState.CLOSED
+        assert core.command_backlog == 2
+        assert "commands_dropped_on_requeue" in telemetry_events(actions)
+
     def test_command_queue_reject_policy_raises(self):
         core = WSClientCore(make_config(max_command_queue=1))
         core.send_command({"op": 0})
