@@ -81,21 +81,23 @@ class TestSecurityPolicy:
 
 
 class TestStartStop:
-    def test_start_success_reports_actual_endpoint(self, fake_hrpyc, fake_hou, free_port):
+    def test_start_success_reports_actual_endpoint(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        result = listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        result = listener.start(ListenerConfig(host="127.0.0.1", port=0))
 
         assert result["status"] == "success"
         assert result["running"] is True
         assert result["host"] == "127.0.0.1"
-        assert result["port"] == free_port
-        # actual bound endpoint reported (not just requested)
-        assert result["bound_port"] == free_port
+        # Configured port is 0 (OS-assigned); the real endpoint is reported separately.
+        assert result["port"] == 0
+        assert isinstance(result["bound_port"], int)
+        assert result["bound_port"] > 0
+        assert result["bound_port"] == listener.status()["bound_port"]
         assert listener.is_running() is True
 
-    def test_start_is_idempotent(self, fake_hrpyc, fake_hou, free_port):
+    def test_start_is_idempotent(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        cfg = ListenerConfig(host="127.0.0.1", port=free_port)
+        cfg = ListenerConfig(host="127.0.0.1", port=0)
         first = listener.start(cfg)
         second = listener.start(cfg)
 
@@ -105,18 +107,18 @@ class TestStartStop:
         assert len(fake_hrpyc.servers) == 1
         assert listener.is_running() is True
 
-    def test_stop_success(self, fake_hrpyc, fake_hou, free_port):
+    def test_stop_success(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         result = listener.stop()
 
         assert result["status"] == "success"
         assert listener.is_running() is False
         assert fake_hrpyc.servers[0]._closed is True
 
-    def test_stop_is_idempotent(self, fake_hrpyc, fake_hou, free_port):
+    def test_stop_is_idempotent(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         listener.stop()
         second = listener.stop()
         assert second["status"] == "not_running"
@@ -126,28 +128,23 @@ class TestStartStop:
         result = listener.stop()
         assert result["status"] == "not_running"
 
-    def test_reload_stops_then_starts_on_new_port(self, fake_hrpyc, fake_hou, free_port):
+    def test_reload_stops_then_starts_on_new_port(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
 
-        # New free port for the reload target.
-        import socket
-
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        new_port = s.getsockname()[1]
-        s.close()
-
-        result = listener.reload(ListenerConfig(host="127.0.0.1", port=new_port))
+        # Reload onto a fresh OS-assigned port (no pre-picked number to race on).
+        result = listener.reload(ListenerConfig(host="127.0.0.1", port=0))
         assert result["status"] == "success"
-        assert result["port"] == new_port
+        assert result["port"] == 0
+        assert result["bound_port"] > 0
+        assert result["bound_port"] == listener.status()["bound_port"]
         assert listener.is_running() is True
         # First server closed, second server open.
         assert fake_hrpyc.servers[0]._closed is True
         assert fake_hrpyc.servers[1]._closed is False
 
-    def test_reload_when_not_running_just_starts(self, fake_hrpyc, fake_hou, free_port):
+    def test_reload_when_not_running_just_starts(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        result = listener.reload(ListenerConfig(host="127.0.0.1", port=free_port))
+        result = listener.reload(ListenerConfig(host="127.0.0.1", port=0))
         assert result["status"] == "success"
         assert listener.is_running() is True
