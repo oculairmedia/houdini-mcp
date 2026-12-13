@@ -56,7 +56,8 @@ def compact(result: dict, offset: int, budget: int, read: bool) -> dict:
     """Bound JSON bytes conservatively rather than assuming a particular tokenizer."""
 
     def fits():
-        return len(json.dumps(result, ensure_ascii=False).encode()) <= budget
+        # FastMCP 2.10 pretty-prints dictionary text content.
+        return len(json.dumps(result, ensure_ascii=False, indent=2).encode()) <= budget
 
     if "text" in result:
         text = result["text"]

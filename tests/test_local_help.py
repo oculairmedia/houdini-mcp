@@ -8,6 +8,12 @@ from houdini_mcp.direct import compact, lookup
 from houdini_mcp.local_help import build, search
 
 
+def test_pretty_printed_search_fits_default_budget():
+    rows = [{"path": f"nodes/sop/box{i}", "excerpt": "x" * 350} for i in range(5)]
+    result = compact({"version": "20.5", "results": rows}, 0, 2048, False)
+    assert len(json.dumps(result, indent=2).encode()) <= 2048
+
+
 def test_budget():
     result = compact(
         {"text": "\0" * 3000, "runtime": {"parameters": ["size"] * 100}}, 10, 512, False
