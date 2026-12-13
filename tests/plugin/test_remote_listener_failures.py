@@ -20,6 +20,21 @@ from houdini_mcp_plugin.listener import (
 
 
 class TestBindFailure:
+    def test_default_collision_selects_actual_port(self, monkeypatch, fake_hrpyc, fake_hou):
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen()
+            port = holder.getsockname()[1]
+            monkeypatch.setattr("houdini_mcp_plugin.listener.DEFAULT_PORT", port)
+            listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
+            try:
+                result = listener.start(ListenerConfig(host="127.0.0.1", port=port))
+                assert result["status"] == "success"
+                assert result["bound_port"] not in (0, port)
+                assert listener.self_test()["reachable"]
+            finally:
+                listener.stop()
+
     def test_start_reports_error_on_bind_failure(self, fake_hrpyc_bind_fail, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc_bind_fail, hou=fake_hou)
         result = listener.start(ListenerConfig(host="127.0.0.1", port=0))

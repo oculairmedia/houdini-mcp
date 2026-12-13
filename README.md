@@ -172,6 +172,35 @@ pip install -r requirements.txt
 HOUDINI_HOST=192.168.50.90 python -m houdini_mcp
 ```
 
+## Offline help and direct Python access
+
+Run as the same OS user as the MCP server. Build once per Houdini upgrade:
+`python -m houdini_mcp.local_help --build "$HFS/houdini/help" --version 20.5.278`
+(substitute the installed version). Alternatively, use an existing trusted classic
+RPC listener from Python. Classic RPC grants code execution; keep it private.
+This is a separate connection, not a sandbox or a transactional wrapper.
+
+```python
+from houdini_mcp.direct import describe, session, sync_help
+from houdini_mcp.local_help import search
+
+print(sync_help("localhost"))  # replace localhost with your Houdini host
+with session("localhost") as hou:
+    print(describe(hou, "Sop", "box"))
+print(search("nodes/sop/box"))  # works after disconnect
+```
+
+SQLite FTS5 stores the latest index in `~/.cache/houdini-mcp/help.sqlite`.
+Keep this cache private. Search with `python -m houdini_mcp.local_help 'vex noise'`
+or MCP `search_houdini_docs`. Pass a result path back as the query to read it;
+use `next_offset` as `offset` for subsequent chunks. For a node path like
+`nodes/sop/box`, add `live=true` to include up to 24 installed parameter names and
+compare versions. Python callers use `direct.lookup(query, hou=hou)`.
+MCP defaults to a 350-character page preview and 2048-byte JSON budget. Use
+`read=true` for longer pages and `budget_bytes` (512-8192) to adjust the budget.
+Results contain raw SideFX
+help markup, not rendered pages. Check the indexed version against the session.
+
 ## Configuration
 
 Environment variables:
@@ -274,7 +303,8 @@ The server is organized into 15 modular tool categories in `houdini_mcp/tools/`:
 ### Help & Summarization (`help.py`, `summarization.py`)
 | Tool | Description |
 |------|-------------|
-| `get_houdini_help` | Get help for node types |
+| `get_houdini_help` | Fetch help from the SideFX website |
+| `search_houdini_docs` | Search or read locally indexed node, HOM and VEX documentation |
 | `summarize_response` | AI-summarize large responses |
 | `estimate_tokens` | Estimate token count |
 | `get_summarization_status` | Get summarization config |

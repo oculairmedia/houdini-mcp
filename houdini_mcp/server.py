@@ -967,6 +967,31 @@ async def get_geo_summary(
 
 
 @mcp.tool()
+def search_houdini_docs(
+    query: str, offset: int = 0, live: bool = False, read: bool = False, budget_bytes: int = 2048
+) -> dict[str, Any]:
+    """Search installed Houdini docs offline by keywords (e.g. 'vex noise', 'hou.Node').
+
+    Pass a returned path as query (e.g. 'nodes/sop/box') to read that page.
+    Repeat with next_offset for more text. Version identifies the indexed installation.
+    Default: short preview. Set read=True for longer pages, live=True for up to 24
+    registered parameter names on node paths. JSON budget: 512-8192 UTF-8 bytes.
+    """
+    from .direct import compact, lookup
+
+    if not 512 <= budget_bytes <= 8192:
+        return {"error": "budget_bytes must be 512-8192"}
+    if live:
+        try:
+            result = lookup(query, offset, hou=tools.ensure_connected(HOUDINI_HOST, HOUDINI_PORT))
+        except Exception as exc:
+            result = {**lookup(query, offset), "runtime": {"error": str(exc)[:160]}}
+    else:
+        result = lookup(query, offset)
+    return compact(result, offset, budget_bytes, read)
+
+
+@mcp.tool()
 def get_houdini_help(
     help_type: str,
     item_name: str,

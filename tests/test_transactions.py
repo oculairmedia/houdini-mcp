@@ -56,6 +56,17 @@ def test_every_mutating_tool_has_an_explicit_policy():
     assert all(isinstance(policy, TransactionPolicy) for policy in MUTATING_TOOL_POLICIES.values())
 
 
+def test_revision_failure_releases_transaction_lock(mock_connection, tmp_path):
+    def disconnected():
+        raise ConnectionError("lost session")
+
+    tx = manager(mock_connection, tmp_path, disconnected)
+    with pytest.raises(ConnectionError), tx.begin(["create_node"]):
+        pytest.fail("setup should have failed")
+    assert tx.active is None
+    assert not tx._transaction_lock.locked()
+
+
 def test_failed_multistep_transaction_closes_group_then_undoes(mock_connection, tmp_path):
     revision = ["before"]
     tx_manager = manager(mock_connection, tmp_path, lambda: revision[0])
