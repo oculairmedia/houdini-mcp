@@ -22,12 +22,13 @@ are injected, so tests use light-weight fakes and never need a real Houdini.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import socket
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 logger = logging.getLogger("houdini_mcp_plugin.listener")
@@ -340,7 +341,16 @@ class RemoteListener:
                 }
 
             try:
-                server = self._build_server(hrpyc, cfg, policy)
+                try:
+                    server = self._build_server(hrpyc, cfg, policy)
+                except OSError as conflict:
+                    occupied = (
+                        conflict.errno in (errno.EADDRINUSE, 10048)
+                        or getattr(conflict, "winerror", None) == 10048
+                    )
+                    if cfg.port != DEFAULT_PORT or not occupied:
+                        raise
+                    server = self._build_server(hrpyc, replace(cfg, port=0), policy)
             except OSError as exc:
                 logger.error("Failed to bind hrpyc listener on %s:%s: %s", cfg.host, cfg.port, exc)
                 return {
@@ -363,7 +373,15 @@ class RemoteListener:
                     "message": f"Failed to start hrpyc listener: {exc}",
                 }
 
-            bound_port = getattr(server, "bound_port", None) or cfg.port
+            bound_port = getattr(server, "bound_port", None) or getattr(server, "port", None)
+            if not bound_port:
+                self._close_server(server)
+                return {
+                    "status": "error",
+                    "error_type": "bind",
+                    "running": False,
+                    "message": "Cannot determine bound port.",
+                }
 
             thread = threading.Thread(target=server.start, name="houdini-hrpyc", daemon=True)
             thread.start()

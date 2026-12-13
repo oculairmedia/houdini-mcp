@@ -44,7 +44,7 @@ def _revision_reader(connection: Any):
         try:
             namespace = connection.builtin.dict()
             connection.builtin.exec(inspect.getsource(scene_revision), namespace)
-            return namespace['scene_revision']
+            return namespace["scene_revision"]
         except (ImportError, AttributeError, KeyError, OSError) as exc:
             raise HoudiniConnectionError(
                 "Unable to initialize the scene revision reader over classic hrpyc"
