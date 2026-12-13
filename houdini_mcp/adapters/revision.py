@@ -24,7 +24,22 @@ def scene_revision(hou):
                 getattr(node, flag, lambda: None)()
                 for flag in ("isDisplayFlagSet", "isRenderFlagSet", "isBypassed")
             ]
-            inputs = [item.path() if item is not None else None for item in node.inputs()]
-            rows.append((node.path(), node.type().name(), parms, inputs, flags))
+            inputs = []
+            for wire in node.inputConnections():
+                source = wire.inputNode()
+                inputs.append(
+                    (
+                        wire.inputIndex(),
+                        source.path() if source is not None else "",
+                        wire.outputIndex(),
+                    )
+                )
+            boxes = [
+                (box.name(), box.comment(), sorted(item.path() for item in box.nodes()))
+                for box in getattr(node, "networkBoxes", lambda: ())()
+            ]
+            rows.append(
+                (node.path(), node.type().name(), parms, sorted(inputs), flags, sorted(boxes))
+            )
     payload = json.dumps(sorted(rows), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()

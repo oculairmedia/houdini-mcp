@@ -19,6 +19,27 @@ def test_replaced_proxy_resets_manager_at_same_endpoint(monkeypatch):
     reset_transaction_runtime()
 
 
+def test_revision_tracks_source_output_and_network_boxes(mock_connection):
+    from unittest.mock import Mock
+
+    from houdini_mcp.adapters.revision import scene_revision
+
+    root = mock_connection.node("/obj")
+    source = root.createNode("geo", "source")
+    sink = root.createNode("geo", "sink")
+    sink.setInput(0, source, 0)
+    before = scene_revision(mock_connection)
+    sink.setInput(0, source, 1)
+    rewired = scene_revision(mock_connection)
+    assert before != rewired
+    box = Mock()
+    box.name.return_value = "group"
+    box.comment.return_value = "Group"
+    box.nodes.return_value = [sink]
+    root.networkBoxes = lambda: [box]
+    assert rewired != scene_revision(mock_connection)
+
+
 def test_layout_does_not_change_revision(mock_connection):
     from houdini_mcp.adapters.revision import scene_revision
 
