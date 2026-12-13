@@ -90,6 +90,25 @@ def test_missing_rpc_capabilities_block_operation(mock_connection, monkeypatch):
     connection.execute.assert_not_called()
 
 
+def test_transport_loss_resets_write_and_undo(monkeypatch):
+    from unittest.mock import Mock
+
+    from houdini_mcp import transaction_runtime as runtime
+
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    monkeypatch.setattr(runtime, "ensure_connected", Mock(side_effect=EOFError("lost")))
+    operation = Mock()
+    for result in (
+        runtime.undo_last_agent_action("localhost", 18811),
+        runtime.run_transactional("create_node", operation, host="localhost", port=18811),
+    ):
+        assert result["error_type"] == "connection_error"
+        assert result["retry_safe"] is False
+    assert disconnect.call_count == 2
+    operation.assert_not_called()
+
+
 def call_tool(tool, *args, **kwargs):
     """Call through FastMCP's FunctionTool or the raw function used by tests.
 

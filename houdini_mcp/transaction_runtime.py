@@ -13,7 +13,7 @@ from typing import Any
 
 from .adapters.revision import scene_revision
 from .connection import HoudiniConnectionError, ensure_connected, get_connection
-from .tools._common import CONNECTION_ERRORS
+from .tools._common import _handle_connection_error, is_connection_error
 from .tools.transactions import TransactionConflict, TransactionManager, TransactionRecord
 
 _manager: TransactionManager | None = None
@@ -23,16 +23,22 @@ _manager_init_lock = threading.Lock()
 # Manager identity can change on reconnect; the mutation boundary must not.
 _mutation_lock = threading.Lock()
 _owner = threading.local()
-TRANSACTION_CONNECTION_ERRORS = (HoudiniConnectionError, *CONNECTION_ERRORS)
 
 
 @contextmanager
-def _exclusive(*, wait: bool) -> Iterator[None]:
+def _exclusive(*, wait: bool, operation: str) -> Iterator[None]:
     if getattr(_owner, "active", False) or not _mutation_lock.acquire(blocking=wait):
         raise TransactionConflict("A scene transaction is active")
     try:
         _owner.active = True
         yield
+    except Exception as error:
+        if not isinstance(error, HoudiniConnectionError) and not is_connection_error(error):
+            raise
+        # Reset before the next waiting writer can reconnect.
+        result = _handle_connection_error(error, operation)
+        result.update(outcome="unknown", retry_safe=False)
+        raise TransactionConnectionLoss(result) from error
     finally:
         _owner.active = False
         _mutation_lock.release()
@@ -114,7 +120,7 @@ def transactional_tool(
     caller: str = "mcp-agent",
     session_id: str = "mcp",
 ) -> Iterator[dict[str, Any]]:
-    with _exclusive(wait=True):
+    with _exclusive(wait=True, operation=tool):
         manager = transaction_manager(host, port)
         with manager.begin(
             [tool], affected_paths=affected_paths, caller=caller, session_id=session_id
@@ -124,6 +130,12 @@ def transactional_tool(
             if tool == "create_node" and result.get("node_path"):
                 transaction.record.affected_paths.append(result["node_path"])
         result["_transaction"] = _record_metadata(transaction.record)
+
+
+class TransactionConnectionLoss(RuntimeError):
+    def __init__(self, result: dict[str, Any]):
+        super().__init__(result["message"])
+        self.result = result
 
 
 class ToolResultError(RuntimeError):
@@ -153,15 +165,17 @@ def run_transactional(
         return {**error.result, "transaction_aborted": True}
     except TransactionConflict as error:
         return {"status": "conflict", "error": "transaction_conflict", "message": str(error)}
-    except TRANSACTION_CONNECTION_ERRORS as error:
-        return {"status": "error", "message": f"Houdini connection error: {error}"}
+    except TransactionConnectionLoss as error:
+        return error.result
 
 
 def undo_last_agent_action(host: str, port: int) -> dict[str, Any]:
     try:
-        with _exclusive(wait=False):
+        with _exclusive(wait=False, operation="undo_last_agent_action"):
             record = transaction_manager(host, port).undo_last_agent_action()
         return {"status": "success", "_transaction": _record_metadata(record)}
+    except TransactionConnectionLoss as error:
+        return error.result
     except TransactionConflict as conflict:
         return {
             "status": "conflict",
