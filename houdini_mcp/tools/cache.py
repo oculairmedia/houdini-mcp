@@ -1,7 +1,7 @@
 """In-memory caching for expensive Houdini queries.
 
 This module provides caching infrastructure for data that rarely changes
-during a Houdini session, such as node types and parameter schemas.
+during a Houdini session, such as node types.
 
 Key features:
 - TTL (time-to-live) based expiration
@@ -29,21 +29,6 @@ from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger("houdini_mcp.tools.cache")
-
-
-@dataclass
-class CacheEntry:
-    """A single cache entry with value and metadata."""
-
-    value: Any
-    timestamp: float
-    ttl: float  # Time-to-live in seconds
-
-    def is_expired(self) -> bool:
-        """Check if the entry has expired."""
-        if self.ttl <= 0:
-            return False  # TTL of 0 means never expire
-        return time.time() - self.timestamp > self.ttl
 
 
 @dataclass
@@ -128,6 +113,25 @@ class NodeTypeCache(BaseCache):
         self._all_types: list[dict[str, str]] = []
         self._by_category: dict[str, list[dict[str, str]]] = {}
         self._categories: list[str] = []
+        # Set by invalidate(); stays True until a refresh succeeds so a failed
+        # refresh (which serves the stale table) is retried on every call.
+        self._needs_refresh: bool = False
+        self._last_refresh_error: str | None = None
+
+    def invalidate(self) -> None:
+        """Invalidate the cache and require a successful refresh."""
+        with self._lock:
+            super().invalidate()
+            self._needs_refresh = True
+
+    def is_stale(self) -> bool:
+        """True when a refresh failed and the previous table is being served."""
+        return self._valid and self._needs_refresh
+
+    @property
+    def last_refresh_error(self) -> str | None:
+        """Error from the most recent failed refresh, or None."""
+        return self._last_refresh_error
 
     def get_all_types(
         self,
@@ -151,12 +155,30 @@ class NodeTypeCache(BaseCache):
             List of all node types with category, name, description
         """
         with self._lock:
-            if self._valid and self._all_types:
+            if self._valid and self._all_types and not self._needs_refresh:
                 self._record_hit()
                 return self._all_types
 
             self._record_miss()
-            self._populate(hou)
+            if self._all_types:
+                # Expired or invalidated, but a previous successful load is on
+                # hand. Try to refresh; if Houdini is unreachable, serve the
+                # stale table (node types are effectively static in a session)
+                # rather than either failing or caching an empty answer.
+                try:
+                    self._populate(hou)
+                except Exception as e:
+                    logger.warning(
+                        "Node type cache refresh failed; serving stale table of "
+                        f"{len(self._all_types)} types"
+                    )
+                    # Stay readable (filter_types/get_categories) but keep
+                    # needing a refresh so the next call retries.
+                    self._valid = True
+                    self._needs_refresh = True
+                    self._last_refresh_error = str(e)
+            else:
+                self._populate(hou)
             return self._all_types
 
     def filter_types(
@@ -246,13 +268,21 @@ class NodeTypeCache(BaseCache):
                 all_types, by_category, categories = self._populate_standard(hou)
 
         except Exception as e:
+            # A failed load must never be cached as a valid empty answer: that
+            # would make list_node_types report "zero types" as a success for a
+            # whole TTL window and hide a transient Houdini failure. Keep any
+            # previously valid contents (served stale by get_all_types) and
+            # surface the failure to the caller.
             logger.warning(f"Cache population failed: {e}")
-            all_types, by_category, categories = [], {}, []
+            self._stats.misses += 1
+            raise
 
         self._all_types = all_types
         self._by_category = by_category
         self._categories = categories
         self._valid = True
+        self._needs_refresh = False
+        self._last_refresh_error = None
         self._stats.entry_count = len(all_types)
 
         elapsed_ms = (time.time() - start_time) * 1000
@@ -270,7 +300,7 @@ class NodeTypeCache(BaseCache):
 
         Runs entirely on Houdini side to avoid per-type RPC calls.
         """
-        from .hscript import HscriptBatch
+        from ..adapters.hscript_batch import HscriptBatch
 
         batch = HscriptBatch(hou)
 
@@ -330,94 +360,25 @@ print(json.dumps(result))
         by_category: dict[str, list[dict[str, str]]] = {}
         categories: list[str] = []
 
-        try:
-            for cat_name, cat in hou.nodeTypeCategories().items():
-                categories.append(cat_name)
-                cat_types: list[dict[str, str]] = []
+        # Listing failures (categories or a category's node types) propagate: a
+        # partial table must not be installed as if it were a complete refresh.
+        for cat_name, cat in hou.nodeTypeCategories().items():
+            categories.append(cat_name)
+            cat_types: list[dict[str, str]] = []
 
-                for type_name, type_obj in cat.nodeTypes().items():
-                    try:
-                        desc = type_obj.description()
-                    except Exception:
-                        desc = ""
+            for type_name, type_obj in cat.nodeTypes().items():
+                try:
+                    desc = type_obj.description()
+                except Exception:
+                    desc = ""
 
-                    entry = {"category": cat_name, "name": type_name, "description": desc}
-                    all_types.append(entry)
-                    cat_types.append(entry)
+                entry = {"category": cat_name, "name": type_name, "description": desc}
+                all_types.append(entry)
+                cat_types.append(entry)
 
-                by_category[cat_name.lower()] = cat_types
-
-        except Exception as e:
-            logger.warning(f"Standard population failed: {e}")
+            by_category[cat_name.lower()] = cat_types
 
         return all_types, by_category, categories
-
-
-class ParameterSchemaCache(BaseCache):
-    """
-    Cache for parameter schemas.
-
-    Parameter schemas are static per node type - they define what parameters
-    a node type has, their types, ranges, etc. This is expensive to fetch
-    but never changes for a given node type.
-    """
-
-    def __init__(self, ttl: float = 0.0):
-        """
-        Initialize parameter schema cache.
-
-        Args:
-            ttl: Time-to-live in seconds. Default 0 = never expire.
-        """
-        super().__init__("parameter_schemas", ttl)
-        # Key: (category, type_name) -> schema dict
-        self._schemas: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def get_schema(
-        self,
-        hou: Any,
-        node_type_category: str,
-        node_type_name: str,
-    ) -> dict[str, Any] | None:
-        """
-        Get parameter schema for a node type.
-
-        Args:
-            hou: The hou module
-            node_type_category: Node category (e.g., "Sop")
-            node_type_name: Node type name (e.g., "sphere")
-
-        Returns:
-            Schema dict or None if not found
-        """
-        key = (node_type_category.lower(), node_type_name.lower())
-
-        with self._lock:
-            if key in self._schemas:
-                self._record_hit()
-                return self._schemas[key]
-
-            self._record_miss()
-            schema = self._fetch_schema(hou, node_type_category, node_type_name)
-            if schema:
-                self._schemas[key] = schema
-                self._stats.entry_count = len(self._schemas)
-            return schema
-
-    def _fetch_schema(
-        self,
-        hou: Any,
-        node_type_category: str,
-        node_type_name: str,
-    ) -> dict[str, Any] | None:
-        """
-        Fetch parameter schema from Houdini.
-
-        This is called when schema is not in cache.
-        """
-        # Implementation would go here - for now return None
-        # This can be implemented when needed
-        return None
 
 
 # =============================================================================
@@ -426,9 +387,6 @@ class ParameterSchemaCache(BaseCache):
 
 # Global node type cache - shared across all tool calls
 node_type_cache = NodeTypeCache()
-
-# Global parameter schema cache
-parameter_schema_cache = ParameterSchemaCache()
 
 
 def invalidate_all_caches() -> None:
@@ -442,7 +400,6 @@ def invalidate_all_caches() -> None:
     - Reconnecting to Houdini
     """
     node_type_cache.invalidate()
-    parameter_schema_cache.invalidate()
     logger.info("All caches invalidated")
 
 
@@ -456,19 +413,12 @@ def get_cache_stats() -> dict[str, Any]:
     return {
         "node_types": {
             "valid": node_type_cache.is_valid(),
+            "stale": node_type_cache.is_stale(),
             "hits": node_type_cache.stats.hits,
             "misses": node_type_cache.stats.misses,
             "hit_rate": f"{node_type_cache.stats.hit_rate():.1%}",
             "invalidations": node_type_cache.stats.invalidations,
             "entry_count": node_type_cache.stats.entry_count,
             "last_populate_ms": node_type_cache.stats.last_populate_time_ms,
-        },
-        "parameter_schemas": {
-            "valid": parameter_schema_cache.is_valid(),
-            "hits": parameter_schema_cache.stats.hits,
-            "misses": parameter_schema_cache.stats.misses,
-            "hit_rate": f"{parameter_schema_cache.stats.hit_rate():.1%}",
-            "invalidations": parameter_schema_cache.stats.invalidations,
-            "entry_count": parameter_schema_cache.stats.entry_count,
         },
     }

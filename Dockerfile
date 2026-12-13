@@ -8,6 +8,7 @@ COPY houdini_mcp/ ./houdini_mcp/
 RUN pip install --no-cache-dir .
 
 # Expose MCP server port
+ENV MCP_HOST=0.0.0.0
 EXPOSE 3055
 
 # Run the server

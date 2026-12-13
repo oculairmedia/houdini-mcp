@@ -24,6 +24,45 @@ from .cache import node_type_cache
 logger = logging.getLogger("houdini_mcp.tools.nodes")
 
 
+def _input_wires(node: Any) -> list[dict[str, Any]]:
+    """Describe each wired input of ``node`` with its true source output index.
+
+    ``inputConnectors()`` returns per-input *port* descriptors, not wires, so
+    the output index read from it is wrong whenever the source SOP has more
+    than one output. ``inputConnections()`` returns the actual wires. Falls
+    back to ``inputs()`` (output index unknown, reported as 0) only when a
+    host or fake does not provide connection records. Unresolved indirect
+    inputs (``inputNode()`` is None) are skipped per record, not as a whole.
+    """
+    try:
+        connections = list(node.inputConnections())
+    except Exception as e:
+        logger.debug(f"inputConnections unavailable on {node}; falling back to inputs(): {e}")
+    else:
+        resolved = []
+        for conn in connections:
+            source = conn.inputNode()
+            if source is None:
+                logger.debug(f"Skipping unresolved indirect input {conn.inputIndex()} on {node}")
+                continue
+            resolved.append(
+                {
+                    "input_index": conn.inputIndex(),
+                    "source_node": source.path(),
+                    "source_output_index": conn.outputIndex(),
+                }
+            )
+        return resolved
+
+    wires = []
+    for idx, input_node in enumerate(node.inputs()):
+        if input_node is not None:
+            wires.append(
+                {"input_index": idx, "source_node": input_node.path(), "source_output_index": 0}
+            )
+    return wires
+
+
 @handle_connection_errors("create_node")
 def create_node(
     node_type: str,
@@ -128,33 +167,14 @@ def get_node_info(
 
     # Add detailed input connection information if requested
     if include_input_details:
-        input_connections: list[dict[str, Any]] = []
-        node_inputs = node.inputs()
-
-        # Cache inputConnectors call OUTSIDE the loop to avoid
-        # redundant RPC calls (was previously called per input)
-        try:
-            connectors = node.inputConnectors()
-        except Exception:
-            connectors = None
-
-        for idx, input_node in enumerate(node_inputs):
-            if input_node is not None:
-                # Use cached connectors
-                source_output_idx = 0
-                if connectors is not None and idx < len(connectors):
-                    connector = connectors[idx]
-                    source_output_idx = connector[1] if len(connector) > 1 else 0
-
-                input_connections.append(
-                    {
-                        "input_index": idx,
-                        "source_node": input_node.path(),
-                        "source_output_index": source_output_idx,
-                    }
-                )
-
-        info["input_connections"] = input_connections
+        info["input_connections"] = [
+            {
+                "input_index": conn["input_index"],
+                "source_node": conn["source_node"],
+                "source_output_index": conn["source_output_index"],
+            }
+            for conn in _input_wires(node)
+        ]
 
     if include_params:
         params: dict[str, Any] = {}
@@ -354,8 +374,19 @@ def list_node_types(
         offset = 0
 
     # Populate cache if needed (first call fetches all types)
-    # This is done automatically by get_all_types()
-    node_type_cache.get_all_types(hou, host, port)
+    # This is done automatically by get_all_types(). A failed load with no
+    # stale table on hand propagates here; report it instead of a success
+    # envelope over an empty list.
+    try:
+        node_type_cache.get_all_types(hou, host, port)
+    except Exception as e:
+        logger.error(f"list_node_types: node type cache could not be populated: {e}")
+        return {
+            "status": "error",
+            "error": str(e),
+            "message": "Node types could not be read from Houdini. "
+            "The node type cache was not updated; retry the call.",
+        }
 
     # Filter from cache (instant)
     node_types, total_matched, has_more = node_type_cache.filter_types(
@@ -493,32 +524,14 @@ def list_children(
                     }
                 else:
                     # Full mode: include input/output connection details
-                    # Build input connection details
-                    input_connections: list[dict[str, Any]] = []
-                    child_inputs = child.inputs()
-
-                    # Cache inputConnectors call OUTSIDE the loop to avoid
-                    # redundant RPC calls (was previously called per input)
-                    try:
-                        connectors = child.inputConnectors()
-                    except Exception:
-                        connectors = None
-
-                    for idx, input_node in enumerate(child_inputs):
-                        if input_node is not None:
-                            # Use cached connectors
-                            output_idx = 0
-                            if connectors is not None and idx < len(connectors):
-                                connector = connectors[idx]
-                                output_idx = connector[1] if len(connector) > 1 else 0
-
-                            input_connections.append(
-                                {
-                                    "index": idx,
-                                    "source_node": input_node.path(),
-                                    "output_index": output_idx,
-                                }
-                            )
+                    input_connections = [
+                        {
+                            "index": conn["input_index"],
+                            "source_node": conn["source_node"],
+                            "output_index": conn["source_output_index"],
+                        }
+                        for conn in _input_wires(child)
+                    ]
 
                     # Build output list
                     output_paths = [out.path() for out in child.outputs()]
@@ -630,14 +643,16 @@ def find_nodes(
 
     # Execute search on Houdini side to minimize RPC overhead
     # Uses allSubChildren() which is much faster than recursive children() calls
+    # Caller strings are data, never formatted into executed code: search_code is a
+    # constant and receives its inputs as variables in exec_globals below.
     search_code = """
 import fnmatch
 
-root = hou.node("{root_path}")
-pattern = "{pattern}"
-node_type_filter = {node_type_repr}
-max_results = {max_results}
-offset = {offset}
+root = hou.node(_root_path)
+pattern = _pattern
+node_type_filter = _node_type_filter
+max_results = _max_results
+offset = _offset
 # Fetch one extra match to determine has_more without scanning/materializing
 # the rest of a potentially huge network.
 fetch_limit = max_results + 1
@@ -676,24 +691,23 @@ if root is not None:
             # Keep counting exact totals, but materialize only one lookahead
             # page to avoid path/type RPC work for every remaining match.
             if len(matches) < fetch_limit:
-                matches.append({{
+                matches.append({
                     "path": child.path(),
                     "name": child_name,
                     "type": child_type,
-                }})
+                })
 
-_result = {{"matches": matches, "total_matched": total_matched}}
-""".format(
-        root_path=root_path,
-        pattern=pattern.replace('"', '\\"'),
-        node_type_repr=repr(node_type),
-        max_results=max_results,
-        offset=offset,
-    )
+_result = {"matches": matches, "total_matched": total_matched}
+"""
 
     try:
         exec_globals: dict[str, Any] = {
             "hou": hou,
+            "_root_path": root_path,
+            "_pattern": pattern,
+            "_node_type_filter": node_type,
+            "_max_results": max_results,
+            "_offset": offset,
             "_result": {"matches": [], "total_matched": 0},
         }
         exec(search_code, exec_globals)

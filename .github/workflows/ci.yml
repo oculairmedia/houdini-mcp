@@ -51,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]" || pip install fastmcp "rpyc>=5.0.0,<6.0.0" python-dotenv pytest pytest-cov hypothesis
+          pip install -e ".[dev]" || pip install "fastmcp>=2.10.0" "rpyc>=5.0.0,<6.0.0" python-dotenv pytest pytest-cov hypothesis httpx starlette
 
       - name: Run unit tests with coverage
         run: |
@@ -81,7 +81,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install mypy types-requests
-          pip install fastmcp "rpyc>=5.0.0,<6.0.0" python-dotenv
+          pip install "fastmcp>=2.10.0" "rpyc>=5.0.0,<6.0.0" python-dotenv
 
       - name: Run mypy
         run: mypy houdini_mcp/ --ignore-missing-imports --no-strict-optional

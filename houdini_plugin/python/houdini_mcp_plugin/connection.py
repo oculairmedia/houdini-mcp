@@ -111,22 +111,3 @@ def get_connection() -> HoudiniConnectionProtocol:
     if _connection is None:
         _connection = LocalHoudiniConnection()
     return _connection
-
-
-def set_connection(conn: HoudiniConnectionProtocol) -> None:
-    """Set the global connection instance.
-
-    This allows switching between local and remote connections.
-    """
-    global _connection
-    _connection = conn
-
-
-def reset_connection() -> None:
-    """Reset the global connection.
-
-    Clears the connection so the next get_connection() call
-    will create a fresh connection.
-    """
-    global _connection
-    _connection = None

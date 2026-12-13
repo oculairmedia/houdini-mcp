@@ -6,6 +6,90 @@ from houdini_mcp import server
 from houdini_mcp.transaction_runtime import reset_transaction_runtime, transaction_manager
 
 
+def test_replaced_proxy_resets_manager_at_same_endpoint(monkeypatch):
+    from houdini_mcp import transaction_runtime as runtime
+
+    proxy = object()
+    monkeypatch.setattr(runtime, "ensure_connected", lambda _host, _port: proxy)
+    first = transaction_manager("localhost", 18811)
+    assert transaction_manager("localhost", 18811) is first
+    proxy = object()
+    second = transaction_manager("localhost", 18811)
+    assert second is not first and second.hou is proxy
+    reset_transaction_runtime()
+
+
+def test_layout_does_not_change_revision(mock_connection):
+    from houdini_mcp.adapters.revision import scene_revision
+
+    node = mock_connection.node("/obj")
+    before = scene_revision(mock_connection)
+    node.position = lambda: (30, 42)
+    assert scene_revision(mock_connection) == before
+
+
+def test_concurrent_writes_and_undo(mock_connection, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from houdini_mcp import transaction_runtime as runtime
+
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    entered, release, waiting, second = (Event() for _ in range(4))
+
+    def first():
+        entered.set()
+        assert release.wait(5)
+        return {"status": "success"}
+
+    def write(operation):
+        return runtime.run_transactional("create_node", operation, host="localhost", port=18811)
+
+    def other():
+        waiting.set()
+        return write(lambda: second.set() or {"status": "success"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(write, first)
+        try:
+            assert entered.wait(3)
+            b = pool.submit(other)
+            assert waiting.wait(3)
+            assert runtime.undo_last_agent_action("localhost", 18811)["status"] == "conflict"
+            assert not second.wait(0.1)
+        finally:
+            release.set()
+        assert a.result()["status"] == b.result()["status"] == "success"
+    assert second.is_set()
+    assert mock_connection.undos.performed_undos == 0
+
+
+def test_classic_rpc_needs_no_plugin(mock_connection):
+    import rpyc
+
+    from houdini_mcp import transaction_runtime as runtime
+
+    with rpyc.classic.connect_thread() as connection:
+        reader = runtime._revision_reader(connection)
+        assert reader(mock_connection) == runtime.scene_revision(mock_connection)
+
+
+def test_missing_rpc_capabilities_block_operation(mock_connection, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from houdini_mcp import transaction_runtime as runtime
+
+    connection = SimpleNamespace(execute=Mock(), modules={})
+    monkeypatch.setattr(runtime, "get_connection", lambda: connection)
+    operation = Mock()
+    result = runtime.run_transactional("create_node", operation, host="localhost", port=18811)
+    assert result["status"] == "error"
+    assert "hrpyc" in result["message"]
+    operation.assert_not_called()
+    connection.execute.assert_not_called()
+
+
 def call_tool(tool, *args, **kwargs):
     """Call through FastMCP's FunctionTool or the raw function used by tests.
 
@@ -34,7 +118,7 @@ def test_create_node_wrapper_returns_transaction_metadata(mock_connection, monke
     assert metadata["transaction_id"]
     assert metadata["transaction_policy"] == "undoable"
     assert metadata["transaction_result"] == "committed"
-    assert metadata["affected_paths"] == ["/obj"]
+    assert metadata["affected_paths"] == ["/obj", "/obj/transaction_geo"]
     assert metadata["scene_revision_before"] != metadata["scene_revision_after"]
     assert mock_connection.undos.closed_groups == [f"Houdini MCP {metadata['transaction_id']}"]
 
@@ -92,6 +176,7 @@ def test_error_result_is_not_recorded_as_committed(mock_connection, monkeypatch,
     result = call_tool(server.create_node, "geo", parent_path="/missing")
 
     assert result["status"] == "error"
+    assert result["transaction_aborted"] is True
     manager = transaction_manager("localhost", 18811)
     assert manager.history[-1].result == "rolled_back"
     assert not any(record.result == "committed" for record in manager.history)

@@ -103,7 +103,8 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
             raise RuntimeError("A scene transaction is already active")
         self.manager.active = self
         try:
-            self.record.before_revision = self.manager.revision()
+            if self.manager.capture_before:
+                self.record.before_revision = self.manager.revision()
             if self.record.policy == TransactionPolicy.CHECKPOINT_REQUIRED:
                 self.record.checkpoint_path = str(
                     self.manager.create_checkpoint(self.record.transaction_id)
@@ -112,7 +113,7 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 self.record.undo_label = f"Houdini MCP {self.record.transaction_id}"
                 self._undo_context = self.manager.hou.undos.group(self.record.undo_label)
                 self._undo_context.__enter__()
-        except Exception:
+        except BaseException:
             self.manager.active = None
             self.manager._transaction_lock.release()
             raise
@@ -127,15 +128,20 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         try:
+            return self._complete(exc_type, exc, traceback)
+        finally:
+            self.manager.active = None
+            self.manager._transaction_lock.release()
+
+    def _complete(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        try:
             if self._undo_context is not None:
                 self._undo_context.__exit__(exc_type, exc, traceback)
         except Exception:
             self.record.result = "unknown_consistency"
             self.manager._finish(self.record)
-            self.manager.active = None
-            self.manager._transaction_lock.release()
             raise
-        try:
+        else:
             if exc_type is not None:
                 self.record.result = (
                     "rolled_back" if self.record.policy == TransactionPolicy.UNDOABLE else "failed"
@@ -143,6 +149,11 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 # The undo group is closed now; never undo while code may still run.
                 if self.record.policy == TransactionPolicy.UNDOABLE:
                     try:
+                        labels = self.manager.hou.undos.undoLabels()
+                        if not labels or labels[0] != self.record.undo_label:
+                            raise TransactionConflict(
+                                "Refusing rollback of an unrelated undo group"
+                            )
                         self.manager.hou.undos.performUndo()
                     except Exception as rollback_error:
                         self.record.result = "unknown_consistency"
@@ -156,9 +167,6 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
             self.record.after_revision = self.manager.revision()
             self.manager._finish(self.record)
             return False
-        finally:
-            self.manager.active = None
-            self.manager._transaction_lock.release()
 
 
 class TransactionManager:
@@ -170,9 +178,11 @@ class TransactionManager:
         checkpoint_dir: Path,
         audit_path: Path,
         checkpoint_retention: int = 3,
+        capture_before: bool = True,
     ) -> None:
         self.hou = hou
         self.revision = revision
+        self.capture_before = capture_before
         self.checkpoint_dir = checkpoint_dir
         self.audit_path = audit_path
         self.checkpoint_retention = max(1, checkpoint_retention)

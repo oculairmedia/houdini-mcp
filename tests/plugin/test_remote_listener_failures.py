@@ -20,9 +20,9 @@ from houdini_mcp_plugin.listener import (
 
 
 class TestBindFailure:
-    def test_start_reports_error_on_bind_failure(self, fake_hrpyc_bind_fail, fake_hou, free_port):
+    def test_start_reports_error_on_bind_failure(self, fake_hrpyc_bind_fail, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc_bind_fail, hou=fake_hou)
-        result = listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        result = listener.start(ListenerConfig(host="127.0.0.1", port=0))
 
         assert result["status"] == "error"
         assert result["running"] is False
@@ -47,9 +47,9 @@ class TestBindFailure:
         finally:
             holder.close()
 
-    def test_missing_hrpyc_module_is_reported(self, fake_hou, free_port):
+    def test_missing_hrpyc_module_is_reported(self, fake_hou):
         listener = RemoteListener(hrpyc=None, hou=fake_hou)
-        result = listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        result = listener.start(ListenerConfig(host="127.0.0.1", port=0))
         assert result["status"] == "error"
         assert "hrpyc" in result["message"].lower()
 
@@ -60,9 +60,9 @@ class TestBindFailure:
 
 
 class TestSecurityEnforcement:
-    def test_wildcard_bind_refused_without_opt_in(self, fake_hrpyc, fake_hou, free_port):
+    def test_wildcard_bind_refused_without_opt_in(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        result = listener.start(ListenerConfig(host="0.0.0.0", port=free_port))
+        result = listener.start(ListenerConfig(host="0.0.0.0", port=0))
 
         assert result["status"] == "error"
         assert result["error_type"] == "security"
@@ -70,23 +70,21 @@ class TestSecurityEnforcement:
         # No server was ever created -> no silent exposure.
         assert fake_hrpyc.servers == []
 
-    def test_wildcard_bind_raises_when_strict(self, fake_hrpyc, fake_hou, free_port):
+    def test_wildcard_bind_raises_when_strict(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
         with pytest.raises(SecurityError):
-            listener.start(ListenerConfig(host="0.0.0.0", port=free_port), raise_on_policy=True)
+            listener.start(ListenerConfig(host="0.0.0.0", port=0), raise_on_policy=True)
 
-    def test_wildcard_bind_allowed_with_trusted_network(self, fake_hrpyc, fake_hou, free_port):
+    def test_wildcard_bind_allowed_with_trusted_network(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        result = listener.start(
-            ListenerConfig(host="0.0.0.0", port=free_port, trusted_network=True)
-        )
+        result = listener.start(ListenerConfig(host="0.0.0.0", port=0, trusted_network=True))
         assert result["status"] == "success"
         assert result["security"]["loopback_only"] is False
         assert result["security"]["exposure"] == "network"
 
-    def test_wildcard_bind_allowed_with_token(self, fake_hrpyc, fake_hou, free_port):
+    def test_wildcard_bind_allowed_with_token(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        result = listener.start(ListenerConfig(host="0.0.0.0", port=free_port, token="hunter2"))
+        result = listener.start(ListenerConfig(host="0.0.0.0", port=0, token="hunter2"))
         assert result["status"] == "success"
         assert result["security"]["authenticated"] is True
 
@@ -102,18 +100,19 @@ class TestSelfTestAndStatus:
         status = listener.status()
         assert status["running"] is False
 
-    def test_status_when_running_reports_endpoint(self, fake_hrpyc, fake_hou, free_port):
+    def test_status_when_running_reports_endpoint(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         status = listener.status()
         assert status["running"] is True
         assert status["host"] == "127.0.0.1"
-        assert status["port"] == free_port
-        assert status["bound_port"] == free_port
+        assert status["port"] == 0
+        assert isinstance(status["bound_port"], int)
+        assert status["bound_port"] > 0
 
-    def test_self_test_reports_reachable_and_versions(self, fake_hrpyc, fake_hou, free_port):
+    def test_self_test_reports_reachable_and_versions(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         report = listener.self_test()
 
         assert report["reachable"] is True
@@ -123,9 +122,9 @@ class TestSelfTestAndStatus:
         assert report["protocol"]  # e.g. rpyc/hrpyc protocol descriptor
         assert "bound_endpoints" in report
 
-    def test_self_test_warns_on_loopback_only(self, fake_hrpyc, fake_hou, free_port):
+    def test_self_test_warns_on_loopback_only(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         report = listener.self_test()
 
         assert report["loopback_only"] is True
@@ -134,9 +133,9 @@ class TestSelfTestAndStatus:
         # Remote clients (e.g. Docker gateway) cannot reach loopback.
         assert any("firewall" in g.lower() or "bind" in g.lower() for g in report["guidance"])
 
-    def test_self_test_no_loopback_warning_when_wildcard(self, fake_hrpyc, fake_hou, free_port):
+    def test_self_test_no_loopback_warning_when_wildcard(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="0.0.0.0", port=free_port, trusted_network=True))
+        listener.start(ListenerConfig(host="0.0.0.0", port=0, trusted_network=True))
         report = listener.self_test()
         assert report["loopback_only"] is False
         # Firewall guidance still present (port must be open).
@@ -148,10 +147,10 @@ class TestSelfTestAndStatus:
         assert report["reachable"] is False
         assert report["running"] is False
 
-    def test_self_test_detects_stale_listener(self, fake_hrpyc, fake_hou, free_port):
+    def test_self_test_detects_stale_listener(self, fake_hrpyc, fake_hou):
         """A listener whose socket died out from under us is detected."""
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
 
         # Simulate the underlying server dying (stale reference).
         fake_hrpyc.servers[0].close()
@@ -167,27 +166,23 @@ class TestSelfTestAndStatus:
 
 
 class TestReconnect:
-    def test_restart_after_stale_listener_succeeds(self, fake_hrpyc, fake_hou, free_port):
+    def test_restart_after_stale_listener_succeeds(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
 
         # Underlying listener dies.
         fake_hrpyc.servers[0].close()
         assert listener.self_test()["stale"] is True
 
-        # A reload should recover cleanly on a fresh port.
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        new_port = s.getsockname()[1]
-        s.close()
-
-        result = listener.reload(ListenerConfig(host="127.0.0.1", port=new_port))
+        # A reload should recover cleanly on a fresh OS-assigned port.
+        result = listener.reload(ListenerConfig(host="127.0.0.1", port=0))
         assert result["status"] == "success"
+        assert result["bound_port"] > 0
         assert listener.self_test()["reachable"] is True
 
-    def test_stop_clears_stale_state(self, fake_hrpyc, fake_hou, free_port):
+    def test_stop_clears_stale_state(self, fake_hrpyc, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
-        listener.start(ListenerConfig(host="127.0.0.1", port=free_port))
+        listener.start(ListenerConfig(host="127.0.0.1", port=0))
         fake_hrpyc.servers[0].close()
 
         result = listener.stop()

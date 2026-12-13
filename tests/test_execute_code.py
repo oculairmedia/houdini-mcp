@@ -1,6 +1,7 @@
 """Tests for the execute_code function and related helpers."""
 
-from unittest.mock import patch
+import types
+from unittest.mock import MagicMock, patch
 
 
 class TestDetectDangerousCode:
@@ -260,6 +261,47 @@ class TestExecuteCode:
         assert result["status"] == "error"
         assert "traceback" in result
 
+    def test_execute_syntax_error_does_not_connect(self):
+        """A syntax error is reported before any Houdini connection is made."""
+        from houdini_mcp.tools import execute_code
+
+        with patch("houdini_mcp.tools.code.ensure_connected", MagicMock()) as mock_ensure:
+            result = execute_code("def broken(", host="localhost", port=18811)
+
+        assert result["status"] == "error"
+        assert result["audit"]["blocked_reason"] == "syntax_error"
+        assert result["audit"]["dangerous_patterns"] == []
+        mock_ensure.assert_not_called()
+
+    def test_execute_syntax_error_audit_records_gate_patterns(self):
+        """A bypassed program that fails to parse still records its gate patterns."""
+        from houdini_mcp.tools import execute_code
+
+        with (
+            patch("houdini_mcp.tools.code._bypass_config_enabled", return_value=True),
+            patch("houdini_mcp.tools.code.ensure_connected", MagicMock()) as mock_ensure,
+        ):
+            result = execute_code(
+                "hou.hscript('x'\n", allow_dangerous=True, host="localhost", port=18811
+            )
+
+        assert result["status"] == "error"
+        assert result["audit"]["blocked_reason"] == "syntax_error"
+        assert any("hscript" in p for p in result["audit"]["dangerous_patterns"])
+        mock_ensure.assert_not_called()
+
+    def test_execute_runs_compiled_code_object(self, mock_connection):
+        """The worker receives the single compiled code object, not the source."""
+        from houdini_mcp.tools import execute_code
+
+        with patch("houdini_mcp.tools.code._run_code_thread", MagicMock()) as mock_run:
+            execute_code("x = 1", host="localhost", port=18811)
+
+        mock_run.assert_called_once()
+        compiled = mock_run.call_args.args[0]
+        assert isinstance(compiled, types.CodeType)
+        assert compiled.co_filename == "<execute_code>"
+
     def test_execute_runtime_error(self, mock_connection):
         """Test handling of runtime errors."""
         from houdini_mcp.tools import execute_code
@@ -287,6 +329,46 @@ class TestExecuteCode:
         )
         assert result["status"] == "success"
         assert "error message" in result["stderr"]
+
+    def test_execute_ignores_other_threads_output(self, mock_connection):
+        """Output printed by another thread must not appear in captured stdout."""
+        import threading
+
+        from houdini_mcp.tools import execute_code
+
+        stop = threading.Event()
+
+        def foreign():
+            while not stop.is_set():
+                print("FOREIGN-LINE")
+                stop.wait(0.001)
+
+        t = threading.Thread(target=foreign)
+        t.start()
+        try:
+            result = execute_code(
+                "import time\nfor _ in range(30):\n    print('own')\n    time.sleep(0.005)",
+                host="localhost",
+                port=18811,
+            )
+        finally:
+            stop.set()
+            t.join(5)
+        assert result["status"] == "success"
+        assert "own" in result["stdout"]
+        assert "FOREIGN-LINE" not in result["stdout"]
+
+    def test_execute_captures_writelines(self, mock_connection):
+        """sys.stdout.writelines output must land in captured stdout."""
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "import sys\nsys.stdout.writelines(['own\\n'])",
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "success"
+        assert "own" in result["stdout"]
 
     def test_execute_stdout_truncation(self, mock_connection):
         """Test stdout is truncated when exceeds limit."""
@@ -400,6 +482,75 @@ class TestExecuteCodeTimeout:
         )
         # Quick code should succeed
         assert result["status"] == "success"
+
+
+class TestExecuteCodeTruncationConsistency:
+    """Truncation is reported identically on the success, exception, and timeout paths."""
+
+    def test_success_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('x' * 1000)", max_stdout_size=100, host="localhost", port=18811
+        )
+        assert result["status"] == "success"
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+
+    def test_exception_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('x' * 1000)\nraise ValueError('boom')",
+            max_stdout_size=100,
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "error"
+        assert result["message"] == "boom"
+        assert len(result["stdout"]) <= 100
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+        assert "stderr_truncated" not in result
+        assert "stderr_warning" not in result
+
+    def test_exception_path_stderr_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "import sys\nsys.stderr.write('e' * 1000)\nraise ValueError('boom')",
+            max_stderr_size=50,
+            host="localhost",
+            port=18811,
+        )
+        assert result["status"] == "error"
+        assert result["stderr_truncated"] is True
+        assert result["stderr_warning"] == "stderr truncated to 50 bytes"
+        assert "stdout_truncated" not in result
+
+    def test_timeout_path_flag_and_warning(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        # Worker prints, then outlives the 1s timeout (finite sleep so the
+        # background thread ends shortly after the test).
+        code = "import time\nprint('x' * 1000, flush=True)\ntime.sleep(2)\n"
+        result = execute_code(code, timeout=1, max_stdout_size=100, host="localhost", port=18811)
+        assert result["status"] == "error"
+        assert result.get("timeout") == 1
+        assert len(result["stdout"]) <= 100
+        assert result["stdout_truncated"] is True
+        assert result["stdout_warning"] == "stdout truncated to 100 bytes"
+
+    def test_no_truncation_no_keys_on_exception_path(self, mock_connection):
+        from houdini_mcp.tools import execute_code
+
+        result = execute_code(
+            "print('short')\nraise ValueError('boom')", host="localhost", port=18811
+        )
+        assert result["status"] == "error"
+        assert "short" in result["stdout"]
+        for key in ("stdout_truncated", "stdout_warning", "stderr_truncated", "stderr_warning"):
+            assert key not in result
 
 
 class TestExecuteCodeEdgeCases:

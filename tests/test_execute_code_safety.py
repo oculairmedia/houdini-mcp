@@ -123,6 +123,113 @@ class TestEvasionProperties:
 
 
 # ---------------------------------------------------------------------------
+# Scene-replacement and HScript refusal (houdini-mcp-3bb)
+# ---------------------------------------------------------------------------
+
+
+class TestSceneReplacementRefused:
+    """Replacing the open scene or running HScript must be refused like
+    hipFile.clear() already is, including via imports and rebinding."""
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "hou.hipFile.load('/tmp/other.hip')",
+            "hou.hipFile.setName('/tmp/renamed.hip')",
+            "hou.hipFile . load ( '/tmp/other.hip' )",
+            "from hou import hipFile\nhipFile.load('/tmp/other.hip')",
+            "from hou import hipFile as hf\nhf.setName('/tmp/x.hip')",
+            "hip = hou.hipFile\nhip.load('/tmp/other.hip')",
+            # Chained aliases propagate through name-to-name assignment.
+            "hip = hou.hipFile\nother = hip\nother.load('/tmp/x.hip')",
+            "from hou import hipFile as h\ng = h\ng.setName('/tmp/x.hip')",
+            "a = hou.hipFile\nb = a\nc = b\nc.clear()",
+            # Call is visited before the alias exists: order independence.
+            "def f():\n    other.load('/x.hip')\nother = hou.hipFile",
+            # Rebinding must not hide an earlier classification (set-valued aliases).
+            "hip = hou.hipFile\nhs = hou.hscript\nhip.load('/tmp/x.hip')\nhip = hs",
+            "x = hou.hscript\nx = hou.hipFile\nx.load('/tmp/x.hip')",
+            "hip = hou.hipFile\nhip = None\nhip.clear()",
+        ],
+    )
+    def test_scene_replacement_detected(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        hits = _detect_dangerous_code(code)
+        assert any("hipFile" in h for h in hits), f"expected hipFile detection for: {code!r}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "hou.hscript('ls /')",
+            "hou . hscript ( 'ls /' )",
+            "from hou import hscript\nhscript('ls /')",
+            "hs = hou.hscript\nhs('ls /')",
+            "hs = hou.hscript\nother = hs\nother('hipnew')",
+            "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs\nx('hipnew')",
+        ],
+    )
+    def test_hscript_detected(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        hits = _detect_dangerous_code(code)
+        assert any("hscript" in h for h in hits), f"expected hscript detection for: {code!r}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            # Saving to a new file does not discard the open scene.
+            "hou.hipFile.save('/tmp/copy.hip')",
+            "hou.hipFile.path()",
+            "hou.hipFile.hasUnsavedChanges()",
+            # An unrelated attribute named `load` on some other object.
+            "node.parm('file').load()",
+            # Chained aliases of safe operations stay allowed.
+            "hip = hou.hipFile\nother = hip\nother.save('/tmp/copy.hip')",
+            "hip = hou.hipFile\nother = hip\nprint(other.path())",
+            "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs\nprint(x.path())",
+        ],
+    )
+    def test_scene_reads_and_saves_allowed(self, code):
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        assert _detect_dangerous_code(code) == [], f"must not flag: {code!r}"
+
+    def test_conflicting_alias_rebinding_terminates(self):
+        """`x = hip; x = hs` used to flip x forever and hang the scan."""
+        import threading
+
+        from houdini_mcp.tools import _detect_dangerous_code
+
+        code = "hip = hou.hipFile\nhs = hou.hscript\nx = hip\nx = hs"
+        result: list[list[str]] = []
+        thread = threading.Thread(
+            target=lambda: result.append(_detect_dangerous_code(code)), daemon=True
+        )
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "alias propagation did not terminate"
+        assert result == [[]]
+
+    @pytest.mark.parametrize("policy", ["read-only", None])
+    def test_execute_code_refuses_chained_alias(self, mock_connection, policy):
+        from houdini_mcp.tools import execute_code
+
+        kwargs = {"policy": policy} if policy else {}
+        result = execute_code(
+            "hip = hou.hipFile\nother = hip\nother.load('/tmp/x.hip')",
+            host="localhost",
+            port=18811,
+            **kwargs,
+        )
+        assert result["status"] == "error"
+        # read-only reports detections under mutation_patterns, normal under
+        # dangerous_patterns.
+        patterns = result.get("dangerous_patterns", []) + result.get("mutation_patterns", [])
+        assert any("hipFile" in p for p in patterns), result
+
+
+# ---------------------------------------------------------------------------
 # AC3: policy profiles (read-only / normal / privileged)
 # ---------------------------------------------------------------------------
 

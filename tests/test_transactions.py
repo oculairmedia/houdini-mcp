@@ -103,7 +103,7 @@ def test_checkpoint_is_atomic_and_retention_bounded(mock_connection, tmp_path, m
         Path(path).write_text("hip", encoding="utf-8")
 
     mock_connection.hipFile.saveAndBackup.side_effect = save_backup
-    for index in range(3):
+    for index in range(5):
         with tx_manager.begin(
             ["load_scene"],
             policy=TransactionPolicy.CHECKPOINT_REQUIRED,
@@ -175,6 +175,15 @@ def test_undo_refuses_when_agent_label_is_not_stack_top(mock_connection, tmp_pat
     with pytest.raises(TransactionConflict, match="not the next undo"):
         tx_manager.undo_last_agent_action()
     assert mock_connection.undos.performed_undos == 0
+
+
+def test_failed_tool_never_undoes_artist_edit(mock_connection, tmp_path, monkeypatch):
+    tx = manager(mock_connection, tmp_path, lambda: "rev")
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda: ["Artist edit"])
+    with pytest.raises(TransactionConflict), tx.begin(["create_node"]):
+        raise ValueError("no edit")
+    assert mock_connection.undos.performed_undos == 0
+    assert tx.history[-1].result == "unknown_consistency"
 
 
 def test_undo_never_runs_while_group_is_open(mock_connection, tmp_path):
