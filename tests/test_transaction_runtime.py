@@ -130,6 +130,34 @@ def test_transport_loss_resets_write_and_undo(monkeypatch):
     operation.assert_not_called()
 
 
+def test_unreadable_parameter_differs_from_literal_value(mock_connection, monkeypatch):
+    from unittest.mock import Mock
+
+    from houdini_mcp.adapters.revision import scene_revision
+
+    parm = Mock()
+    parm.name.return_value = "value"
+    monkeypatch.setattr(mock_connection.node("/obj"), "parms", lambda: [parm])
+    monkeypatch.setattr(mock_connection, "OperationFailed", ValueError, raising=False)
+    parm.rawValue.side_effect = ValueError("unreadable")
+    unread = scene_revision(mock_connection)
+    parm.rawValue.side_effect = None
+    parm.rawValue.return_value = ""
+    assert scene_revision(mock_connection) != unread
+
+
+def test_nested_write_returns_conflict_without_running_operation():
+    from unittest.mock import Mock
+
+    from houdini_mcp import transaction_runtime as runtime
+
+    operation = Mock()
+    with runtime._exclusive(wait=True, operation="outer"):
+        result = runtime.run_transactional("create_node", operation, host="localhost", port=18811)
+    assert result["error"] == "transaction_conflict"
+    operation.assert_not_called()
+
+
 def call_tool(tool, *args, **kwargs):
     """Call through FastMCP's FunctionTool or the raw function used by tests.
 

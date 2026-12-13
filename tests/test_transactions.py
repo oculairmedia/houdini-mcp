@@ -208,6 +208,31 @@ def test_empty_group_does_not_shadow_previous_edit(mock_connection, tmp_path, mo
     assert tx.undo_last_agent_action() is edit.record
 
 
+def test_failed_group_close_releases_lock(mock_connection, tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    tx = manager(mock_connection, tmp_path, lambda: "revision")
+    group = MagicMock()
+    group.__exit__.side_effect = RuntimeError("close failed")
+    monkeypatch.setattr(mock_connection.undos, "group", lambda _label: group)
+    with pytest.raises(RuntimeError, match="close failed"), tx.begin(["create_node"]):
+        pass
+    assert tx.history[-1].result == "unknown_consistency"
+    assert not tx._transaction_lock.locked()
+    assert tx.active is None
+
+
+def test_undo_rejects_empty_history_and_external_actions(mock_connection, tmp_path):
+    tx = manager(mock_connection, tmp_path, lambda: "revision")
+    with pytest.raises(TransactionConflict, match="No committed"):
+        tx.undo_last_agent_action()
+    with tx.begin(["save_scene"]):
+        pass
+    with pytest.raises(TransactionConflict, match="not Houdini-undoable"):
+        tx.undo_last_agent_action()
+    assert mock_connection.undos.performed_undos == 0
+
+
 def test_undo_never_runs_while_group_is_open(mock_connection, tmp_path):
     tx_manager = manager(mock_connection, tmp_path, lambda: "rev")
     with tx_manager.begin(["create_node"]), pytest.raises(TransactionConflict, match="active"):
