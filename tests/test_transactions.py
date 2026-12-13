@@ -197,6 +197,17 @@ def test_failed_tool_never_undoes_artist_edit(mock_connection, tmp_path, monkeyp
     assert tx.history[-1].result == "unknown_consistency"
 
 
+def test_empty_group_does_not_shadow_previous_edit(mock_connection, tmp_path, monkeypatch):
+    tx = manager(mock_connection, tmp_path, lambda: "scene")
+    with tx.begin(["create_node"]) as edit:
+        pass
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda: [edit.record.undo_label])
+    with tx.begin(["layout_children"]) as empty:
+        pass
+    assert empty.record.result == "no_undo_entry"
+    assert tx.undo_last_agent_action() is edit.record
+
+
 def test_undo_never_runs_while_group_is_open(mock_connection, tmp_path):
     tx_manager = manager(mock_connection, tmp_path, lambda: "rev")
     with tx_manager.begin(["create_node"]), pytest.raises(TransactionConflict, match="active"):

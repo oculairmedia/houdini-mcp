@@ -164,6 +164,12 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 return False
 
             self.record.result = "committed"
+            if self.record.undo_label:
+                labels = self.manager.hou.undos.undoLabels()
+                if not labels or labels[0] != self.record.undo_label:
+                    # Empty groups need not create a Houdini undo entry. Do not
+                    # shadow the last real edit or assume the scene is unchanged.
+                    self.record.result = "no_undo_entry"
             self.record.after_revision = self.manager.revision()
             self.manager._finish(self.record)
             return False
