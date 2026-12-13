@@ -267,6 +267,20 @@ def test_checkpoint_entry_failure_releases_runtime_lock(mock_connection, monkeyp
 
 def test_core_mutating_wrappers_are_transactional():
     """Static gate: core undoable wrappers may not bypass the runtime helper."""
+    from houdini_mcp.tools.transactions import MUTATING_TOOL_POLICIES
+
+    excluded = {
+        "capture_multiple_panes",
+        "capture_pane_screenshot",
+        "create_render_node",
+        "execute_code",
+        "load_scene",
+        "new_scene",
+        "render_quad_view",
+        "render_viewport",
+        "save_scene",
+        "set_render_settings",
+    }
     names = {
         "create_node",
         "delete_node",
@@ -282,6 +296,8 @@ def test_core_mutating_wrappers_are_transactional():
         "set_node_position",
         "create_network_box",
     }
+    assert not names & excluded
+    assert names | excluded == set(MUTATING_TOOL_POLICIES)
     missing = {
         name for name in names if "run_transactional" not in tool_source(getattr(server, name))
     }

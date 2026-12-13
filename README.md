@@ -201,6 +201,20 @@ MCP defaults to a 350-character page preview and 2048-byte JSON budget. Use
 Results contain raw SideFX
 help markup, not rendered pages. Check the indexed version against the session.
 
+## Transaction coverage
+
+Named undo groups cover `create_node`, `delete_node`, `set_parameter`,
+`connect_nodes`, `disconnect_node_input`, `reorder_inputs`, `set_node_flags`,
+`create_material`, `assign_material`, `layout_children`, `set_node_color`,
+`set_node_position` and `create_network_box`. Undo requires both a matching
+scene signature and the agent's group at the top of Houdini's undo stack.
+The signature ignores position and color. Never retry an uncertain write blindly.
+
+Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,
+`create_render_node`, `set_render_settings`, `render_quad_view`, `render_viewport`,
+`capture_multiple_panes` and `capture_pane_screenshot`. Do not assume these
+operations or their filesystem effects can be undone through this API.
+
 ## Configuration
 
 Environment variables:
