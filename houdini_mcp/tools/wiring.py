@@ -166,10 +166,16 @@ def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
     seen = {root.path(): root}
     incomplete = False
     terminals = set()
+    junctions = set()
+    parents = {}
     edges = 0
+    linear = True
     for node in nodes:
         try:
             children = node.outputs()
+            if len(children) > 1:
+                linear = False
+                junctions.add(node.path())
             if not children:
                 terminals.add(node.path())
             for child in children:
@@ -178,9 +184,11 @@ def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
                     incomplete = True
                     break
                 path = child.path()
+                if parents.setdefault(path, node) is not node:
+                    junctions.add(path)
                 if path in seen:
                     continue
-                if len(nodes) == 2 * limit:
+                if len(nodes) >= (4 if linear else 2) * limit:
                     incomplete = True
                     continue
                 seen[path] = child
@@ -195,20 +203,40 @@ def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
         return seen, incomplete
 
     nearby = dict(list(seen.items())[:limit])
-    priorities = []
-    for order, (path, node) in enumerate(list(seen.items())[limit:]):
-        flagged = False
+    # A long single chain has only one terminal. Sample it without querying
+    # display/render flags on every intermediate SOP across RPC.
+    if linear and len(seen) > 2 * limit:
+        paths = list(seen)
+        for path in (paths[-1], paths[len(paths) // 2]):
+            nearby[path] = seen[path]
+        return nearby, True
+
+    def flagged_output(node: Any) -> bool:
         for flag in ("isDisplayFlagSet", "isRenderFlagSet"):
             try:
                 if getattr(node, flag, lambda: False)():
-                    flagged = True
-                    break
+                    return True
             except Exception as exc:
                 if is_connection_error(exc):
                     raise
-        priorities.append((not flagged, path not in terminals, order, path))
+        return False
+
+    priorities = []
+    for order, (path, node) in enumerate(list(seen.items())[limit:]):
+        priorities.append((not flagged_output(node), path not in terminals, order, path))
+    # Keep the two output picks. Trade at most two ordinary nearby probes
+    # for unseen splits and joins, protecting flagged outputs in the near set.
     for _, _, _, path in sorted(priorities)[:2]:
         nearby[path] = seen[path]
+    if not linear:
+        unseen = [path for path in seen if path in junctions and path not in nearby]
+        candidates = list(nearby)[1:limit]
+        replaceable = (
+            p for p in reversed(candidates) if p not in junctions and not flagged_output(seen[p])
+        )
+        for new, old in zip(unseen[:2], replaceable, strict=False):
+            del nearby[old]
+            nearby[new] = seen[new]
     return nearby, incomplete or len(nearby) < len(seen)
 
 
