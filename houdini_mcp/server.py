@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Any, Literal
+from typing import Any
 
 from fastmcp import FastMCP
 from starlette.middleware import Middleware
@@ -34,15 +34,42 @@ def configure_logging(level: str | None = None) -> str:
 HOUDINI_HOST = os.getenv("HOUDINI_HOST", "localhost")
 HOUDINI_PORT = int(os.getenv("HOUDINI_PORT", "18811"))
 
+
 # Create FastMCP instance
-mcp = FastMCP("Houdini MCP")
+def _new_server(profile: str) -> FastMCP:
+    if profile == "full":
+        return FastMCP("Houdini MCP")
+    if profile != "search":
+        raise ValueError("MCP_TOOL_PROFILE must be full or search")
+    from fastmcp.server.transforms.search import (
+        BM25SearchTransform,
+        serialize_tools_for_output_markdown,
+    )
+
+    discovery = BM25SearchTransform(
+        max_results=3,
+        always_visible=["search_houdini_docs"],
+        search_result_serializer=serialize_tools_for_output_markdown,
+    )
+    return FastMCP("Houdini MCP", transforms=[discovery])
+
+
+mcp = _new_server(os.getenv("MCP_TOOL_PROFILE", "search"))
+
+
+@mcp.resource("houdini://docs/index", mime_type="application/json")
+def help_index_status() -> dict[str, Any]:
+    """Local documentation version and availability, without connecting to Houdini."""
+    from .doctor import diagnose
+
+    return diagnose()["index"]
 
 
 def _configure_companion() -> None:
-    backend = os.getenv("HOUDINI_BACKEND", "legacy")
-    if backend not in {"legacy", "companion"}:
+    backend = os.getenv("HOUDINI_BACKEND", "direct")
+    if backend not in {"direct", "companion"}:
         raise ValueError("Unknown HOUDINI_BACKEND")
-    if backend == "legacy" and os.getenv("HOUDINI_COMPANION_TOOLS") != "1":
+    if backend == "direct" and os.getenv("HOUDINI_COMPANION_TOOLS") != "1":
         return
     from .companion_tools import ToolAdapter, register
 
@@ -62,7 +89,7 @@ async def health_check(request: Request) -> JSONResponse:
     return JSONResponse({"status": "healthy", "service": "houdini-mcp"})
 
 
-@mcp.tool()
+@mcp.tool
 def get_scene_info() -> dict[str, Any]:
     """
     Get current Houdini scene information.
@@ -75,7 +102,7 @@ def get_scene_info() -> dict[str, Any]:
     return tools.get_scene_info(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def create_node(
     node_type: str, parent_path: str = "/obj", name: str | None = None
 ) -> dict[str, Any]:
@@ -101,7 +128,7 @@ def create_node(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def execute_code(
     code: str,
     capture_diff: bool = False,
@@ -189,7 +216,7 @@ def execute_code(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def set_parameter(
     node_path: str,
     param_name: str,
@@ -221,7 +248,7 @@ def set_parameter(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def get_node_info(
     node_path: str,
     include_params: bool = True,
@@ -272,7 +299,7 @@ def get_node_info(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def delete_node(node_path: str) -> dict[str, Any]:
     """
     Delete a node from the scene.
@@ -291,7 +318,7 @@ def delete_node(node_path: str) -> dict[str, Any]:
     )
 
 
-@mcp.tool()
+@mcp.tool
 def undo_last_agent_action() -> dict[str, Any]:
     """Undo the latest committed agent transaction if no human edit intervened.
 
@@ -301,7 +328,7 @@ def undo_last_agent_action() -> dict[str, Any]:
     return undo_last_transaction(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def save_scene(file_path: str | None = None) -> dict[str, Any]:
     """
     Save the current Houdini scene.
@@ -316,7 +343,7 @@ def save_scene(file_path: str | None = None) -> dict[str, Any]:
     return tools.save_scene(file_path, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def load_scene(file_path: str) -> dict[str, Any]:
     """
     Load a Houdini scene file.
@@ -327,7 +354,7 @@ def load_scene(file_path: str) -> dict[str, Any]:
     return tools.load_scene(file_path, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def new_scene() -> dict[str, Any]:
     """
     Create a new empty Houdini scene.
@@ -337,7 +364,7 @@ def new_scene() -> dict[str, Any]:
     return tools.new_scene(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 async def serialize_scene(
     root_path: str = "/obj",
     include_params: bool = False,
@@ -364,7 +391,7 @@ async def serialize_scene(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def get_last_scene_diff() -> dict[str, Any]:
     """
     Get the scene diff from the last execute_code call.
@@ -375,7 +402,7 @@ def get_last_scene_diff() -> dict[str, Any]:
     return tools.get_last_scene_diff()
 
 
-@mcp.tool()
+@mcp.tool
 def list_node_types(
     category: str | None = None,
     max_results: int = 100,
@@ -419,7 +446,7 @@ def list_node_types(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def list_children(
     node_path: str,
     recursive: bool = False,
@@ -469,7 +496,7 @@ def list_children(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def find_nodes(
     root_path: str = "/obj",
     pattern: str = "*",
@@ -516,7 +543,7 @@ def find_nodes(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def render_viewport(
     camera_position: list[float] | None = None,
     camera_rotation: list[float] | None = None,
@@ -576,7 +603,7 @@ def render_viewport(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def render_quad_view(
     resolution: list[int] | None = None,
     renderer: str = "opengl",
@@ -634,7 +661,7 @@ def render_quad_view(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def list_render_nodes() -> dict[str, Any]:
     """
     List all render nodes (ROPs) in the /out context.
@@ -660,7 +687,7 @@ def list_render_nodes() -> dict[str, Any]:
     return tools.list_render_nodes(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def get_render_settings(rop_path: str) -> dict[str, Any]:
     """
     Get current render configuration for a ROP node.
@@ -685,7 +712,7 @@ def get_render_settings(rop_path: str) -> dict[str, Any]:
     return tools.get_render_settings(rop_path, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def set_render_settings(
     rop_path: str,
     settings: dict[str, Any],
@@ -713,7 +740,7 @@ def set_render_settings(
     return tools.set_render_settings(rop_path, settings, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def create_render_node(
     rop_type: str,
     name: str | None = None,
@@ -745,7 +772,7 @@ def create_render_node(
     return tools.create_render_node(rop_type, name, settings, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 async def find_error_nodes(
     root_path: str = "/",
     include_warnings: bool = True,
@@ -786,7 +813,7 @@ async def find_error_nodes(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def check_connection() -> dict[str, Any]:
     """
     Check Houdini connection status with detailed info.
@@ -797,7 +824,7 @@ def check_connection() -> dict[str, Any]:
     return application.check_connection(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def ping_houdini() -> dict[str, Any]:
     """
     Quick connectivity test to Houdini.
@@ -808,7 +835,7 @@ def ping_houdini() -> dict[str, Any]:
     return application.ping_houdini(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def connect_nodes(
     src_path: str, dst_path: str, dst_input_index: int = 0, src_output_index: int = 0
 ) -> dict[str, Any]:
@@ -842,7 +869,7 @@ def connect_nodes(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def disconnect_node_input(node_path: str, input_index: int = 0) -> dict[str, Any]:
     """
     Break/disconnect an input connection on a node.
@@ -867,7 +894,7 @@ def disconnect_node_input(node_path: str, input_index: int = 0) -> dict[str, Any
     )
 
 
-@mcp.tool()
+@mcp.tool
 def set_node_flags(
     node_path: str,
     display: bool | None = None,
@@ -905,7 +932,7 @@ def set_node_flags(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def reorder_inputs(node_path: str, new_order: list[int]) -> dict[str, Any]:
     """
     Reorder inputs on a node (useful for merge nodes).
@@ -933,7 +960,7 @@ def reorder_inputs(node_path: str, new_order: list[int]) -> dict[str, Any]:
     )
 
 
-@mcp.tool()
+@mcp.tool
 def get_parameter_schema(
     node_path: str, parm_name: str | None = None, max_parms: int = 100
 ) -> dict[str, Any]:
@@ -977,7 +1004,7 @@ def get_parameter_schema(
     return tools.get_parameter_schema(node_path, parm_name, max_parms, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 async def get_geo_summary(
     node_path: str,
     max_sample_points: int = 16,
@@ -1039,7 +1066,7 @@ async def get_geo_summary(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def search_houdini_docs(
     query: str, offset: int = 0, live: bool = False, read: bool = False, budget_bytes: int = 2048
 ) -> dict[str, Any]:
@@ -1064,7 +1091,7 @@ def search_houdini_docs(
     return compact(result, offset, budget_bytes, read)
 
 
-@mcp.tool()
+@mcp.tool
 def get_houdini_help(
     help_type: str,
     item_name: str,
@@ -1117,7 +1144,7 @@ def get_houdini_help(
     return tools.get_houdini_help(help_type, item_name, timeout)
 
 
-@mcp.tool()
+@mcp.tool
 def create_material(
     material_type: str = "principledshader",
     name: str | None = None,
@@ -1162,7 +1189,7 @@ def create_material(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def assign_material(
     geometry_path: str,
     material_path: str,
@@ -1197,7 +1224,7 @@ def assign_material(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def get_material_info(material_path: str) -> dict[str, Any]:
     """
     Get detailed information about a material node.
@@ -1221,7 +1248,7 @@ def get_material_info(material_path: str) -> dict[str, Any]:
     return tools.get_material_info(material_path, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def layout_children(
     node_path: str,
     horizontal_spacing: float = 2.0,
@@ -1256,7 +1283,7 @@ def layout_children(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def set_node_color(node_path: str, color: list[float]) -> dict[str, Any]:
     """
     Set the display color of a node in the network editor.
@@ -1281,7 +1308,7 @@ def set_node_color(node_path: str, color: list[float]) -> dict[str, Any]:
     )
 
 
-@mcp.tool()
+@mcp.tool
 def set_node_position(node_path: str, x: float, y: float) -> dict[str, Any]:
     """
     Set the position of a node in the network editor.
@@ -1307,7 +1334,7 @@ def set_node_position(node_path: str, x: float, y: float) -> dict[str, Any]:
     )
 
 
-@mcp.tool()
+@mcp.tool
 def create_network_box(
     parent_path: str,
     node_paths: list[str],
@@ -1342,7 +1369,7 @@ def create_network_box(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def manage_cache(action: str = "stats") -> dict[str, Any]:
     """
     Manage the Houdini MCP cache system.
@@ -1373,7 +1400,7 @@ def manage_cache(action: str = "stats") -> dict[str, Any]:
     return application.manage_cache(action, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def get_summarization_status() -> dict[str, Any]:
     """
     Get AI summarization configuration and status.
@@ -1398,7 +1425,7 @@ def get_summarization_status() -> dict[str, Any]:
     return tools.get_summarization_status()
 
 
-@mcp.tool()
+@mcp.tool
 def capture_pane_screenshot(
     pane_type_name: str = "NetworkEditor",
     save_path: str | None = None,
@@ -1431,7 +1458,7 @@ def capture_pane_screenshot(
     )
 
 
-@mcp.tool()
+@mcp.tool
 def list_visible_panes() -> dict[str, Any]:
     """
     List all visible pane tabs in the current Houdini layout.
@@ -1450,7 +1477,7 @@ def list_visible_panes() -> dict[str, Any]:
     return tools.list_visible_panes(HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def capture_multiple_panes(
     pane_types: list[str],
     save_dir: str | None = None,
@@ -1476,7 +1503,7 @@ def capture_multiple_panes(
     return tools.capture_multiple_panes(pane_types, save_dir, HOUDINI_HOST, HOUDINI_PORT)
 
 
-@mcp.tool()
+@mcp.tool
 def render_node_network(
     node_path: str = "/obj",
     fit_contents: bool = True,
@@ -1522,22 +1549,19 @@ def run_server(transport: str = "http", port: int = 3055, host: str | None = Non
     logger.info(f"Houdini connection target: {HOUDINI_HOST}:{HOUDINI_PORT}")
     logger.info(f"Log level: {level}")
 
-    # Cast transport to literal type for FastMCP
-    transport_literal: Literal["stdio", "http", "sse", "streamable-http"] = "http"
-    if transport in ("stdio", "http", "sse", "streamable-http"):
-        transport_literal = transport  # type: ignore
-
-    if transport_literal == "stdio":
-        mcp.run(transport=transport_literal, show_banner=False)
-    else:
+    if transport == "stdio":
+        mcp.run(transport="stdio", show_banner=False)
+    elif transport in ("http", "streamable-http"):
         allowed = allowed_hosts_from_env(bind_host)
         logger.info(f"Allowed Host/Origin names: {sorted(allowed)}")
         mcp.run(
-            transport=transport_literal,
+            transport="http",
             host=bind_host,
             port=port,
             middleware=[Middleware(HostOriginGuard, allowed_hosts=allowed)],
         )
+    else:
+        raise ValueError("Use stdio or Streamable HTTP (http)")
 
 
 if __name__ == "__main__":
