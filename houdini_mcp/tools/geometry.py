@@ -117,8 +117,8 @@ else:
                 cook_state = "dirty"
                 node.cook(force=True)
             cook_state = "cooked"
-    except:
-        pass
+    except Exception:
+        cook_state = "failed"
     result["cook_state"] = cook_state
 
     # Get geometry
@@ -133,6 +133,9 @@ else:
     else:
         try:
             from houdini_mcp.tools.geometry import _snapshot_health
+            if cook_state != "cooked" or node.errors():
+                result["cook_state"] = "failed" if cook_state != "unknown" else "unknown"
+                raise ValueError("Unverified cook")
             result["geometry_health"] = _snapshot_health(hou, node_path, geo)
         except Exception:
             result["geometry_health"] = {{
