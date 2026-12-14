@@ -58,6 +58,11 @@ def _new_server(profile: str) -> FastMCP:
 
 mcp = _new_server(os.getenv("MCP_TOOL_PROFILE", "search"))
 
+if os.getenv("HOUDINI_ART_REVIEW"):
+    from .art_review import register as register_art_review
+
+    register_art_review(mcp)
+
 if os.getenv("MCP_INDEX_TASKS") == "1":
     from .background import register as register_tasks
 
@@ -1022,6 +1027,29 @@ def get_parameter_schema(
 
 
 @mcp.tool
+def render_face_diagnostic(
+    isolate_node: str, shell_prim: int | None = None, view: str = "iso", backfacecull: bool = False
+):
+    """Isolate a SOP or shell by first_prim. Teal faces the viewer; coral faces away. SOP-space front (+Z), back, side (+X) or iso. Not a winding verdict."""
+    from fastmcp.utilities.types import Image
+
+    from .face_preview import preview
+
+    return Image(
+        data=preview(isolate_node, shell_prim, view, backfacecull, HOUDINI_HOST, HOUDINI_PORT),
+        format="png",
+    )
+
+
+@mcp.tool
+def validate_geometry(node_paths: list[str]) -> dict[str, Any]:
+    """Calibrate against a native box and inspect up to 64 SOPs. Topology uses shared point IDs. Open shells have unknown orientation. Returns the first 16 shells per part, problems first."""
+    from .geometry_health import validate
+
+    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT)
+
+
+@mcp.tool
 async def get_geo_summary(
     node_path: str,
     max_sample_points: int = 16,
@@ -1034,6 +1062,10 @@ async def get_geo_summary(
 ) -> dict[str, Any]:
     """
     Get geometry statistics and metadata for verification.
+
+    Check geometry_health before any winding change. Never reverse a whole node
+    when whole_node_reverse is do_not_reverse. Use inspect_first_prim with
+    render_face_diagnostic to isolate shell examples from the same cook.
 
     Returns comprehensive geometry information including point/primitive counts,
     bounding box, attributes, groups, and optionally sample points. This tool is

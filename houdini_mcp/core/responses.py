@@ -268,6 +268,7 @@ def apply_response_cap(
         "outcome",
         "undo_warning",
         "geometry_checks",
+        "geometry_health",
         "node_path",
         "root_path",
         "path",

@@ -248,6 +248,12 @@ operations or their filesystem effects can be undone through this API.
 
 ## MCP resources and tasks
 
+Set `HOUDINI_ART_REVIEW` to a trusted read-only folder containing two matched
+renders `view0.png`, `view1.png` and `brief.json` with `brief`, `criteria` and
+an ordered `sha256` array of image digests. `houdini://project/art-direction`
+exposes the brief. `review_build` returns the pair for an independent reviewer,
+not an automatic approval. Use the same camera, lighting and frame for both.
+
 Exact `search_houdini_docs` page results include a `uri`. Read it with
 `client.read_resource(uri)` and follow `next_uri` for 1,500-character pages.
 The server marks these pages private with a zero cache lifetime. A changed document invalidates
@@ -322,6 +328,7 @@ Environment variables:
 | `HOUDINI_HOST` | `localhost` | Houdini machine IP/hostname |
 | `HOUDINI_PORT` | `18811` | hrpyc server port |
 | `HOUDINI_RPC_TIMEOUT` | `30` | Positive finite seconds per synchronous RPC, applied at connection time. Separate from the Python worker timeout. |
+| `HOUDINI_ART_REVIEW` | unset | Trusted local folder for paired renders and the art direction brief |
 | `HOUDINI_BACKEND` | `direct` | Full companion replacement is rejected until all routes are implemented |
 | `HOUDINI_COMPANION_TOOLS` | `0` | Set to `1` to register separate companion tools |
 | `HOUDINI_COMPANION_PID` | unset | Select the companion process explicitly |
@@ -356,11 +363,31 @@ each named tool separately. Read `houdini://docs/index` for offline help status.
 
 ## Tool Categories
 
-`MCP_TOOL_PROFILE=search` exposes three entry points; `full` lists the 45 core tools directly. A timeout does not cancel a remote write. For `retry_safe: false`, inspect the scene before retrying. `phase: post_write_verification` means the operation returned success but its result could not be confirmed. `outcome: not_applied` means validation stopped the operation before a write.
+`MCP_TOOL_PROFILE=search` exposes three entry points; `full` lists the core tools directly. A timeout does not cancel a remote write. For `retry_safe: false`, inspect the scene before retrying. `phase: post_write_verification` means the operation returned success but its result could not be confirmed. `outcome: not_applied` means validation stopped the operation before a write.
 
 | Tool | Purpose |
 |---|---|
 | `manage_cache` | Inspect cache `stats`, `warmup` or `invalidate` using `action`. |
+
+If Houdini does not record an undo entry, the edit may still have applied. Check `undo_warning` before retrying. Agent undo refuses to cross an unverified transaction.
+
+Use `python -m houdini_mcp.doctor --geometry` to check the configured live
+session with detached box and reverse SOP verbs. The expected signed volumes
+are -8 and +8 for a two-unit cube; Y-up is checked separately.
+`validate_geometry(node_paths=[...])` evaluates polygon shells on the Houdini
+host. It reports shared-edge topology, not self-intersections or intent. Open
+shells have unknown orientation. A negative total cannot prove every shell is
+outward. Check individual shells before reversing anything; cavities may be intentional.
+
+`render_face_diagnostic(isolate_node="/obj/geo1/OUT", shell_prim=0, view="iso")`
+returns a 512 px SOP-space preview. Omit `shell_prim` for the whole part, or pass
+a shell's `first_prim` from the same cook. Teal faces the viewer, coral faces away.
+Use `backfacecull=True` to omit back faces. This is a detached triangle preview,
+not a material render or an inside/outside classification. Requires NumPy in Houdini.
+
+`hou` in `execute_code` is an RPyC proxy. A reported 5,878-primitive loop took
+75 seconds. Prefer `pointFloatAttribValues("P")`, bulk attribute reads, or a VEX
+cook over per-element RPC. The validator sends the analysis to Houdini instead.
 
 The server is organized into 15 modular tool categories in `houdini_mcp/tools/`:
 

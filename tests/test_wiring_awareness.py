@@ -282,6 +282,209 @@ def test_reorder_keeps_output_indexes_and_untouched_tail(mock_connection):
     assert dst.setInput.call_count == 2
 
 
+@pytest.mark.parametrize("fault,slot", [("ignored", 0), ("wrong_output", 1), ("tail", 2)])
+def test_reorder_reports_first_mismatch(mock_connection, fault, slot):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    src = MockHouNode()
+    for i in range(3):
+        dst.setInput(i, src, i + 1)
+    original = dst.setInput
+
+    def faulty(i, node, output):
+        if fault == "ignored" and i == 0:
+            return
+        original(i, node, 0 if fault == "wrong_output" and i == 1 else output)
+        if fault == "tail":
+            original(2, None)
+
+    dst.setInput = Mock(side_effect=faulty)
+    result = reorder_inputs(dst.path(), [1, 0])
+    assert result["status"] == "partial" and result["input_index"] == slot
+    assert result["retry_safe"] is False
+    assert dst.setInput.call_count == 2
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_reorder_interrupted_second_write_is_not_replayed(mock_connection, monkeypatch, applied):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    sources = [MockHouNode(path=f"/obj/source{i}") for i in range(3)]
+    for i, src in enumerate(sources):
+        dst.setInput(i, src)
+    original = dst.setInput
+
+    def write(slot, *args):
+        if slot != 1 or applied:
+            original(slot, *args)
+        if slot == 1:
+            raise TimeoutError("lost reply")
+
+    dst.setInput = Mock(side_effect=write)
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = reorder_inputs(dst.path(), [1, 2, 0])
+    assert result["phase"] == "reorder_write" and result["input_index"] == 1
+    assert result["outcome"] == "unknown" and result["retry_safe"] is False
+    assert dst.inputs()[1] is sources[2 if applied else 1]
+    assert [call.args[0] for call in dst.setInput.call_args_list] == [0, 1]
+    disconnect.assert_called_once()
+
+
+def test_reorder_reads_each_wire_once_per_snapshot(mock_connection):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    for slot in range(8):
+        dst.setInput(slot, MockHouNode(path=f"/obj/src{slot}"), slot)
+    read = dst.inputConnections
+    snapshots = []
+
+    def snapshot():
+        wires = [Mock(wraps=w) for w in read()]
+        snapshots.append(wires)
+        return wires
+
+    dst.inputConnections = snapshot
+    result = reorder_inputs(dst.path(), list(reversed(range(8))))
+    assert result["status"] == "success"
+    assert len(snapshots) == 2
+    for wires in snapshots:
+        assert len(wires) == 8
+        for wire in wires:
+            wire.inputNode.assert_called_once()
+            wire.outputIndex.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["linked", "ignored", "unavailable", "clean"])
+def test_flag_final_state(mock_connection, case):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.setBypass(False)
+    if case == "linked":
+        render = node.setRenderFlag
+
+        def linked(value):
+            render(value)
+            node.setDisplayFlag(value)
+
+        node.setRenderFlag = linked
+    elif case == "ignored":
+        node.setBypass = Mock()
+    elif case == "unavailable":
+        node.isBypassed = Mock(side_effect=RuntimeError("unavailable"))
+    result = set_node_flags(node.path(), display=True, render=False, bypass=True)
+    if case == "clean":
+        assert result["status"] == "success"
+    else:
+        assert result["status"] == "partial" and result["retry_safe"] is False
+        assert result["flag"] == ("display" if case == "linked" else "bypass")
+        assert result["error"] == ("flag_unverified" if case == "unavailable" else "flag_mismatch")
+
+
+@pytest.mark.parametrize("missing", ["setDisplayFlag", "setRenderFlag", "setBypass"])
+def test_unsupported_flag_blocks_entire_edit(mock_connection, missing):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    setters = [Mock(), Mock(), Mock()]
+    node.setDisplayFlag, node.setRenderFlag, node.setBypass = setters
+    node.bypass = None
+    setattr(node, missing, None)
+    result = set_node_flags(node.path(), display=True, render=False, bypass=True)
+    assert result["outcome"] == "not_applied" and result["flags_set"] == {}
+    for setter in setters:
+        setter.assert_not_called()
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_flag_timeout_stops_following_writes(mock_connection, monkeypatch, applied):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    original = node.setRenderFlag
+    original(False)
+
+    def lost_reply(value):
+        if applied:
+            original(value)
+        raise TimeoutError("result expired")
+
+    node.setRenderFlag = Mock(side_effect=lost_reply)
+    node.bypass = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", Mock())
+    result = set_node_flags(node.path(), display=True, render=True, bypass=True)
+    assert result["flag"] == "render" and result["phase"] == "flag_write"
+    assert result["outcome"] == "unknown" and not result["retry_safe"]
+    assert node.isRenderFlagSet() is applied
+    node.setRenderFlag.assert_called_once()
+    node.bypass.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("lost reply"), RuntimeError("stale wire")])
+def test_remote_comparison_failure_after_reorder(mock_connection, monkeypatch, failure):
+    from houdini_mcp.tools import reorder_inputs
+
+    class RemoteSource:
+        def __eq__(self, other):
+            raise failure
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    dst.setInput(0, MockHouNode(path="/obj/a"))
+    dst.setInput(1, MockHouNode(path="/obj/b"))
+    initial = dst.inputConnections()
+    stale = Mock()
+    stale.inputIndex.return_value = 0
+    stale.inputNode.return_value = RemoteSource()
+    stale.outputIndex.return_value = 0
+    dst.inputConnections = Mock(side_effect=[initial, [stale]])
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = reorder_inputs(dst.path(), [1, 0])
+    assert result["phase"] == "reorder_verification" and result["retry_safe"] is False
+    assert result["outcome"] == "unknown"
+    assert disconnect.call_count == int(isinstance(failure, TimeoutError))
+
+
+def test_flag_verification_timeout_does_not_replay(mock_connection, monkeypatch):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.bypass = Mock()
+    node.isBypassed = Mock(side_effect=TimeoutError("lost reply"))
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = set_node_flags(node.path(), bypass=True)
+    assert result["phase"] == "flag_verification" and result["retry_safe"] is False
+    node.bypass.assert_called_once_with(True)
+    disconnect.assert_called_once()
+
+
+def test_native_bypass_api(mock_connection):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.bypass = Mock(wraps=node.setBypass)
+    node.setBypass = None
+    for state in (True, False):
+        assert set_node_flags(node.path(), bypass=state)["status"] == "success"
+        assert node.isBypassed() is state
+    node.bypass = None
+    assert set_node_flags(node.path(), bypass=True)["status"] == "error"
+
+
 def test_flagged_outputs_win_over_other_branches():
     from houdini_mcp.tools.wiring import _downstream
 
