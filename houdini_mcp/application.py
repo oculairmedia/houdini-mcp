@@ -7,6 +7,7 @@ summarisation, cache maintenance, and connection reports lives here.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
@@ -85,8 +86,33 @@ async def get_geo_summary(
     summarize: bool,
     host: str,
     port: int,
+    min_points: int | None = None,
+    min_primitives: int | None = None,
+    min_extent: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Read geometry metadata, optionally summarize it, then enforce bounds."""
+    minima = {
+        k: v
+        for k, v in (("point_count", min_points), ("primitive_count", min_primitives))
+        if v is not None
+    }
+    if any(type(v) is not int or v < 0 for v in minima.values()):
+        return {
+            "status": "error",
+            "error": "invalid_input",
+            "message": "Geometry minima must be nonnegative integers",
+        }
+    for axis, threshold in (min_extent or {}).items():
+        if (
+            axis not in ("x", "y", "z")
+            or type(threshold) not in (int, float)
+            or not 0 <= threshold < math.inf
+        ):
+            return {
+                "status": "error",
+                "error": "invalid_input",
+                "message": "Use x, y or z with finite nonnegative minimum extents",
+            }
     result = tools.get_geo_summary(
         node_path,
         max_sample_points,
@@ -96,8 +122,43 @@ async def get_geo_summary(
         port,
         _defer_cap=True,
     )
+    # Evaluate raw evidence, never an AI summary or a missing count treated as zero.
+    verdict = {}
+    for key, minimum in minima.items():
+        count = result.get(key)
+        if (
+            result.get("status") != "success"
+            or result.get("cook_state") != "cooked"
+            or type(count) is not int
+            or count < 0
+        ):
+            verdict[key] = {"state": "unknown", "minimum": minimum}
+        else:
+            verdict[key] = {
+                "state": "pass" if count >= minimum else "fail",
+                "minimum": minimum,
+                "actual": count,
+            }
+    bbox = result.get("bounding_box")
+    size = bbox.get("size") if isinstance(bbox, dict) else None
+    for axis, minimum in (min_extent or {}).items():
+        extent = (
+            size["xyz".index(axis)] if isinstance(size, (list, tuple)) and len(size) == 3 else None
+        )
+        key = f"extent_{axis}"
+        check = {"minimum": minimum, "state": "unknown"}
+        if (
+            result.get("status") == "success"
+            and result.get("cook_state") == "cooked"
+            and type(extent) in (int, float)
+            and 0 <= extent < math.inf
+        ):
+            check.update(state="pass" if extent >= minimum else "fail", actual=extent)
+        verdict[key] = check
     if summarize or tools.should_summarize(result):
         result = await tools.summarize_geometry(result)
+    if verdict:
+        result = {**result, "geometry_checks": verdict}
     return apply_response_cap(result)
 
 
