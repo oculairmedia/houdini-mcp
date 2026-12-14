@@ -5,12 +5,14 @@ import os
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.resources import ResourceContent, ResourceResult
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import application, tools
 from .http_guard import HostOriginGuard, allowed_hosts_from_env
+from .subscriptions import index_notifications
 from .transaction_runtime import run_transactional
 from .transaction_runtime import undo_last_agent_action as undo_last_transaction
 
@@ -38,7 +40,7 @@ HOUDINI_PORT = int(os.getenv("HOUDINI_PORT", "18811"))
 # Create FastMCP instance
 def _new_server(profile: str) -> FastMCP:
     if profile == "full":
-        return FastMCP("Houdini MCP")
+        return FastMCP("Houdini MCP", lifespan=index_notifications)
     if profile != "search":
         raise ValueError("MCP_TOOL_PROFILE must be full or search")
     from fastmcp.server.transforms.search import (
@@ -48,13 +50,18 @@ def _new_server(profile: str) -> FastMCP:
 
     discovery = BM25SearchTransform(
         max_results=3,
-        always_visible=["search_houdini_docs"],
+        always_visible=["search_houdini_docs", "check_local_index", "await_companion_job"],
         search_result_serializer=serialize_tools_for_output_markdown,
     )
-    return FastMCP("Houdini MCP", transforms=[discovery])
+    return FastMCP("Houdini MCP", transforms=[discovery], lifespan=index_notifications)
 
 
 mcp = _new_server(os.getenv("MCP_TOOL_PROFILE", "search"))
+
+if os.getenv("MCP_INDEX_TASKS") == "1":
+    from .background import register as register_tasks
+
+    register_tasks(mcp)
 
 
 @mcp.resource("houdini://docs/index", mime_type="application/json")
@@ -63,6 +70,16 @@ def help_index_status() -> dict[str, Any]:
     from .doctor import diagnose
 
     return diagnose()["index"]
+
+
+@mcp.resource("houdini://docs/page/{handle}/{offset}", mime_type="application/json")
+def help_page(handle: str, offset: int) -> ResourceResult:
+    """Read a versioned local help URI returned by search_houdini_docs."""
+    from .local_help import read_handle
+
+    return ResourceResult(
+        [ResourceContent(read_handle(handle, int(offset)))], ttl_ms=0, cache_scope="private"
+    )
 
 
 def _configure_companion() -> None:
@@ -1082,7 +1099,7 @@ def search_houdini_docs(
     """Search installed Houdini docs offline by keywords (e.g. 'vex noise', 'hou.Node').
 
     Pass a returned path as query (e.g. 'nodes/sop/box') to read that page.
-    Repeat with next_offset for more text. Version identifies the indexed installation.
+    Read its uri as an MCP resource or repeat with next_offset for more text.
     Default: short preview. Set read=True for longer pages, live=True for up to 24
     registered parameter names on node paths. JSON budget: 512-8192 UTF-8 bytes.
     """

@@ -1,6 +1,15 @@
 # Houdini MCP Server
 
-An MCP (Model Context Protocol) server for controlling SideFX Houdini via `hrpyc`, enabling AI assistants like Claude, Cursor, and Letta agents to interact with Houdini sessions.
+Inspect scenes, edit procedural networks and search local SideFX documentation from an MCP client. Core tools use Houdini's built-in `hrpyc` listener. No plugin is required.
+
+## Quick start
+
+1. From this checkout, install with Python 3.11 or newer: `python -m pip install .`.
+2. Run `python -m houdini_mcp` and connect your Streamable HTTP client to `http://127.0.0.1:3055/mcp`. The [offline help index](#offline-help-and-direct-python-access) works without a running Houdini session.
+3. For scene access, run `import hrpyc; hrpyc.start_server(port=18811)` in Houdini's Python Shell if the listener isn't already running. Keep RPC on a trusted private connection: it permits Python execution.
+4. Call `search_tools` with `{"query":"get scene info"}`, then `call_tool` with `{"name":"get_scene_info","arguments":{}}`. Verify the scene before making edits. `/health` checks the server, not the Houdini connection.
+
+Upgrading to FastMCP 4.2.9 and MCP SDK 2.3.0? Replace SSE with Streamable HTTP or stdio, remove `HOUDINI_BACKEND=legacy`, and reconnect clients to refresh tool schemas. Use `MCP_TOOL_PROFILE=full` for clients that require per-tool approvals.
 
 ## Architecture
 
@@ -22,7 +31,7 @@ Architecture Decision Records (ADRs) live in [`docs/adr/`](docs/adr/):
 
 ## Features
 
-- **43 MCP tools** across 15 modular categories
+- **Compact discovery** - Three default entry points for 45 core tools, with optional [resources and tasks](#mcp-resources-and-tasks)
 - **Full hou module access** - Execute any Houdini Python code remotely
 - **Scene management** - Create, load, save scenes
 - **Node operations** - Create, delete, modify nodes and parameters
@@ -80,11 +89,11 @@ The Houdini plugin runs the MCP server directly inside Houdini, using stdio tran
 3. Install FastMCP in Houdini's Python:
    ```bash
    # Windows (from Houdini's Python)
-   hython -m pip install fastmcp
+   hython -m pip install fastmcp==4.2.9 mcp==2.3.0
    
    # Or from Houdini's Python Shell
    import subprocess
-   subprocess.run(["pip", "install", "fastmcp"])
+   subprocess.run(["pip", "install", "fastmcp==4.2.9", "mcp==2.3.0"], check=True)
    ```
 
 4. Restart Houdini and find the "Houdini MCP" shelf
@@ -148,7 +157,7 @@ docker compose up -d
 {
   "mcpServers": {
     "houdini": {
-      "url": "http://localhost:3055"
+      "url": "http://localhost:3055/mcp"
     }
   }
 }
@@ -227,6 +236,70 @@ Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,
 `capture_multiple_panes` and `capture_pane_screenshot`. Do not assume these
 operations or their filesystem effects can be undone through this API.
 
+## MCP resources and tasks
+
+Exact `search_houdini_docs` page results include a `uri`. Read it with
+`client.read_resource(uri)` and follow `next_uri` for 1,500-character pages.
+The server marks these pages private with a zero cache lifetime. A changed document invalidates
+the handle even on same-version rebuilds; repeat the lookup to recover.
+Handles identify content, not users or permissions. No scene access is needed.
+
+With an index installed, this example reads a page without contacting Houdini:
+
+```python
+import asyncio
+import json
+from fastmcp import Client
+
+async def read_box():
+    async with Client("http://127.0.0.1:3055/mcp") as client:
+        result = await client.call_tool("search_houdini_docs", {"query": "nodes/sop/box"})
+        uri = json.loads(result.content[0].text)["uri"]
+        page = json.loads((await client.read_resource(uri))[0].text)
+        print(page["text"])
+
+asyncio.run(read_box())
+```
+
+Use `client.listen(resource_subscriptions=["houdini://docs/index"])` as an
+async context manager and refetch the index on notification or reconnect.
+The server checks local index metadata once per second. Events can coalesce;
+clients without subscriptions should poll the resource. This is not a scene watcher.
+
+With `HOUDINI_COMPANION_TOOLS=1`, subscribe separately to `houdini://scene/changes`.
+The gateway samples companion health once per second and notifies listeners when
+the session, scene, event cursor or availability changes. Refetch the resource,
+then call `companion_events` with your **previous** cursor. Refresh observations
+on identity changes or gaps. `unavailable` means no current evidence. This is
+not a complete edit history: only events the companion recorded are observable.
+
+For read-only background checks install `pip install '.[tasks]'` and set
+`MCP_INDEX_TASKS=1` in the server process. Clients with the extra installed:
+
+```python
+from fastmcp_tasks import call_tool_task
+
+async def verify(client):
+    task = await call_tool_task(client, "check_local_index")
+    await task.wait(timeout=30)
+    return await task.result()
+```
+
+Use `await task.cancel()` to request cancellation. The default worker is
+process-local. With both options enabled, `await_companion_job` accepts the
+`job_id`, `session_id` and `scene_id` of an existing render or other job.
+It returns a compact receipt after completion or a 30-second polling budget.
+If still running, observe the same ID again. Cancelling the observer never
+cancels or restarts the original work; use `companion_cancel` explicitly.
+The task queue is
+process-local, not durable across restarts. Ordinary clients can call the tool
+synchronously. This checks SQLite integrity only, not content or scene validity.
+For the synthetic full vs search benchmark install `.[benchmark]` and run
+`python scripts/benchmark_mcp_journey.py`. The benchmark searches a synthetic index,
+reads a page and checks summarization status. One local run used 11,356 tokens in
+three calls with `full` versus 1,599 in four calls with `search`. This counts
+serialized schemas, requests and outputs, not model inference or protocol framing.
+
 ## Configuration
 
 See the [offline doctor](docs/doctor.md), [contributor quickstart](docs/contributor-quickstart.md)
@@ -244,6 +317,7 @@ Environment variables:
 | `HOUDINI_MCP_CHECKPOINT_DIR` | system temp / houdini-mcp-checkpoints | Checkpoint folder |
 | `HOUDINI_MCP_TRANSACTION_AUDIT` | system temp / houdini-mcp-transactions.jsonl | Transaction audit file |
 | `MCP_PORT` | `3055` | MCP server HTTP port |
+| `MCP_INDEX_TASKS` | `0` | Set to `1` with the `tasks` extra to expose native offline index integrity checks |
 | `MCP_TRANSPORT` | `http` | Streamable HTTP or stdio; SSE transport is removed |
 | `MCP_TOOL_PROFILE` | `search` | Compact BM25 discovery or `full` for direct tools |
 | `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |
@@ -563,7 +637,7 @@ Add to your MCP client configuration:
 {
   "mcpServers": {
     "houdini": {
-      "url": "http://localhost:3055"
+      "url": "http://localhost:3055/mcp"
     }
   }
 }
@@ -613,7 +687,7 @@ python -m houdini_mcp
 
 ```
 houdini_mcp/
-├── server.py              # FastMCP server with 43 tool wrappers
+├── server.py              # FastMCP tools, resources and discovery profiles
 ├── connection.py          # RPyC connection with retry/backoff
 └── tools/                 # Modular tool implementations
     ├── _common.py         # Shared utilities, error handling
