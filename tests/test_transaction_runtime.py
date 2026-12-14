@@ -170,6 +170,26 @@ def test_nested_write_returns_conflict_without_running_operation():
     operation.assert_not_called()
 
 
+def test_failed_write_without_matching_undo_entry_preserves_error(
+    mock_connection, monkeypatch, tmp_path
+):
+    from houdini_mcp import transaction_runtime as runtime
+
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    for labels in ([], ["Artist edit"]):
+        monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda labels=labels: labels)
+        result = runtime.run_transactional(
+            "create_node",
+            lambda: {"status": "error", "message": "failed edit", "error": "tool_failure"},
+            host="localhost",
+            port=18811,
+        )
+        assert result["message"] == "failed edit" and result["error"] == "tool_failure"
+        assert result["outcome"] == "unknown_consistency" and result["retry_safe"] is False
+        assert result["transaction_aborted"] and result["rollback_error"]
+        assert mock_connection.undos.performed_undos == 0
+
+
 def call_tool(tool, *args, **kwargs):
     """Call through FastMCP's FunctionTool or the raw function used by tests.
 

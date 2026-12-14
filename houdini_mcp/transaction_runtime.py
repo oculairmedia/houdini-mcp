@@ -14,7 +14,12 @@ from typing import Any
 from .adapters.revision import scene_revision
 from .connection import HoudiniConnectionError, ensure_connected, get_connection
 from .tools._common import _handle_connection_error, is_connection_error
-from .tools.transactions import TransactionConflict, TransactionManager, TransactionRecord
+from .tools.transactions import (
+    RollbackConflict,
+    TransactionConflict,
+    TransactionManager,
+    TransactionRecord,
+)
 
 _manager: TransactionManager | None = None
 _manager_endpoint: tuple[str, int] | None = None
@@ -163,6 +168,17 @@ def run_transactional(
         return container
     except ToolResultError as error:
         return {**error.result, "transaction_aborted": True}
+    except RollbackConflict as error:
+        cause = error.__cause__
+        original = cause.result if isinstance(cause, ToolResultError) else {"message": str(cause)}
+        return {
+            **original,
+            "status": "error",
+            "transaction_aborted": True,
+            "outcome": "unknown_consistency",
+            "retry_safe": False,
+            "rollback_error": str(error),
+        }
     except TransactionConflict as error:
         return {"status": "conflict", "error": "transaction_conflict", "message": str(error)}
     except TransactionConnectionLoss as error:

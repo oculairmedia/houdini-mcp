@@ -71,6 +71,10 @@ class TransactionConflict(RuntimeError):
     """Raised when undo would overwrite an intervening scene edit."""
 
 
+class RollbackConflict(TransactionConflict):
+    """The tool ran, but rollback could not verify its undo group."""
+
+
 class SceneTransaction(AbstractContextManager["SceneTransaction"]):
     def __init__(
         self,
@@ -151,9 +155,9 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                     try:
                         labels = self.manager.hou.undos.undoLabels()
                         if not labels or labels[0] != self.record.undo_label:
-                            raise TransactionConflict(
+                            raise RollbackConflict(
                                 "Refusing rollback of an unrelated undo group"
-                            )
+                            ) from exc
                         self.manager.hou.undos.performUndo()
                     except Exception as rollback_error:
                         self.record.result = "unknown_consistency"
