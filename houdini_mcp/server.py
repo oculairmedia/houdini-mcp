@@ -1558,6 +1558,8 @@ def run_server(transport: str = "http", port: int = 3055, host: str | None = Non
             transport="http",
             host=bind_host,
             port=port,
+            # The middleware below owns both checks, including proxy hostnames.
+            host_origin_protection=False,
             middleware=[Middleware(HostOriginGuard, allowed_hosts=allowed)],
         )
     else:

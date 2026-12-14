@@ -1,6 +1,17 @@
 # Houdini MCP Server
 
-An MCP (Model Context Protocol) server for controlling SideFX Houdini via `hrpyc`, enabling AI assistants like Claude, Cursor, and Letta agents to interact with Houdini sessions.
+Inspect scenes, build procedural networks and look up Houdini documentation from an MCP client or Python. The external server connects to Houdini's built-in `hrpyc` listener. No Houdini plugin is required for core tools.
+
+## Quick start
+
+1. In Houdini's Python Shell, run `import hrpyc; hrpyc.start_server(port=18811)` if the listener is not already running. Keep classic RPC on a trusted private connection: it permits Python execution.
+2. From this checkout, using Python 3.11+, run `python -m pip install .` and then `python -m houdini_mcp`. By default both processes use the same machine.
+3. Connect a Streamable HTTP client to `http://127.0.0.1:3055/mcp`. Check `http://127.0.0.1:3055/health` for server health; this alone does not verify Houdini connectivity.
+4. Try a read-only request: `search_tools` with `{"query":"get scene info"}`, then `call_tool` with `{"name":"get_scene_info","arguments":{}}`. Verify the returned Houdini version and scene before editing.
+
+The default catalog exposes three tools, not the entire schema list. In a local `o200k_base` measurement, the initial catalog fell from 8,793 to 468 tokens. That excludes later searches and tool results. Use `MCP_TOOL_PROFILE=full` if your client requires per-tool approval.
+
+**Upgrading:** FastMCP 4.2.9 and MCP SDK 2.3.0 replace the older stack. Remove `HOUDINI_BACKEND=legacy`, use `/mcp` instead of SSE, and reconnect clients to refresh cached schemas. See [offline help](#offline-help-and-direct-python-access) for the documentation index.
 
 ## Architecture
 
@@ -22,7 +33,7 @@ Architecture Decision Records (ADRs) live in [`docs/adr/`](docs/adr/):
 
 ## Features
 
-- **43 MCP tools** across 15 modular categories
+- **45 direct tools** available through compact discovery or the full profile
 - **Full hou module access** - Execute any Houdini Python code remotely
 - **Scene management** - Create, load, save scenes
 - **Node operations** - Create, delete, modify nodes and parameters
@@ -32,7 +43,7 @@ Architecture Decision Records (ADRs) live in [`docs/adr/`](docs/adr/):
 - **Connection management** - Auto-reconnect with exponential backoff + jitter
 - **Error handling** - Consistent error responses with recovery hints
 - **Response optimization** - Size limits, truncation, AI summarization
-- **In-memory caching** - Node type cache with TTL for performance
+- **Node type caching** - Stale data remains readable while failed refreshes are retried
 
 ## Prerequisites
 
@@ -80,7 +91,7 @@ The Houdini plugin runs the MCP server directly inside Houdini, using stdio tran
 3. Install FastMCP in Houdini's Python:
    ```bash
    # Windows (from Houdini's Python)
-   hython -m pip install fastmcp
+   hython -m pip install fastmcp==4.2.9 mcp==2.3.0
    
    # Or from Houdini's Python Shell
    import subprocess
@@ -148,7 +159,7 @@ docker compose up -d
 {
   "mcpServers": {
     "houdini": {
-      "url": "http://localhost:3055"
+      "url": "http://localhost:3055/mcp"
     }
   }
 }
@@ -559,7 +570,7 @@ Add to your MCP client configuration:
 {
   "mcpServers": {
     "houdini": {
-      "url": "http://localhost:3055"
+      "url": "http://localhost:3055/mcp"
     }
   }
 }
@@ -609,7 +620,7 @@ python -m houdini_mcp
 
 ```
 houdini_mcp/
-├── server.py              # FastMCP server with 43 tool wrappers
+├── server.py              # FastMCP registration and discovery profiles
 ├── connection.py          # RPyC connection with retry/backoff
 └── tools/                 # Modular tool implementations
     ├── _common.py         # Shared utilities, error handling
