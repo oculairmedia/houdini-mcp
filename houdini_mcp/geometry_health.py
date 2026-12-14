@@ -1,0 +1,239 @@
+"""Read-only, single-RPC polygon validation. Keep the remote function self-contained."""
+
+import inspect
+import json
+
+
+def inspect_geometry(hou, paths, compact=False):
+    import json
+    import math
+    from collections import defaultdict
+
+    def measure(geo):
+        positions = [p.position() for p in geo.points()]
+        edges = defaultdict(list)
+        volumes = {}
+        neighbors = defaultdict(set)
+        used = set()
+        bad = set()
+        unsupported = 0
+        origin = geo.boundingBox().center()
+        for prim in geo.prims():
+            if not isinstance(prim, hou.Polygon) or not prim.isClosed():
+                unsupported += 1
+                continue
+            i = prim.number()
+            ids = [p.number() for p in prim.points()]
+            used.update(ids)
+            if len(set(ids)) < 3 or prim.intrinsicValue("measuredarea") <= 1e-12:
+                bad.add(i)
+            volumes[i] = 0.0
+            if not ids:
+                continue
+            a = positions[ids[0]] - origin
+            for j in range(1, len(ids) - 1):
+                b, c = (positions[k] - origin for k in ids[j : j + 2])
+                volumes[i] += a.dot(b.cross(c)) / 6
+            for u, v in zip(ids, ids[1:] + ids[:1], strict=False):
+                key = min(u, v), max(u, v)
+                group = edges[key]
+                if group:
+                    other = group[0][0]
+                    neighbors[i].add(other)
+                    neighbors[other].add(i)
+                group.append((i, u < v))
+        counts = defaultdict(lambda: [0, 0, 0])
+        for group in edges.values():
+            stats = counts[group[0][0]]
+            if len(group) == 1:
+                stats[0] += 1
+            elif len(group) > 2:
+                stats[1] += 1
+            elif group[0][1] == group[1][1]:
+                stats[2] += 1
+        shells = []
+        remaining = set(volumes)
+        while remaining:
+            stack = [remaining.pop()]
+            component = []
+            while stack:
+                i = stack.pop()
+                component.append(i)
+                for j in neighbors[i]:
+                    if j in remaining:
+                        remaining.remove(j)
+                        stack.append(j)
+            boundary, nonmanifold, conflicts = [
+                sum(counts[i][k] for i in component) for k in range(3)
+            ]
+            volume = math.fsum(volumes[i] for i in component)
+            closed = not (boundary or nonmanifold)
+            degenerate = len(bad.intersection(component))
+            known = closed and not conflicts and not degenerate and abs(volume) > 1e-12
+            shells.append(
+                {
+                    "first_prim": min(component),
+                    "watertight": closed,
+                    "boundary_edges": boundary,
+                    "nonmanifold_edges": nonmanifold,
+                    "winding_conflicts": conflicts,
+                    "degenerate": degenerate,
+                    "signed_volume": volume if known else None,
+                }
+            )
+        return {
+            "shells": shells,
+            "unsupported": unsupported,
+            "duplicate_points": len(positions) - len({tuple(p) for p in positions}),
+            "loose_points": len(positions) - len(used) if not unsupported else None,
+        }
+
+    # SOP verbs operate on detached geometry, never the artist's network.
+    category = hou.sopNodeTypeCategory()
+    box = hou.Geometry()
+    verb = category.nodeVerb("box")
+    verb.setParms({"size": (2.0, 2.0, 2.0)})
+    verb.execute(box, [])
+    reverse = hou.Geometry()
+    category.nodeVerb("reverse").execute(reverse, [box])
+
+    def outward(g):
+        return all(
+            p.normal().dot(p.boundingBox().center() - g.boundingBox().center()) > 0
+            for p in g.prims()
+        )
+
+    ref = measure(box)["shells"][0]["signed_volume"]
+    flipped = measure(reverse)["shells"][0]["signed_volume"]
+    up = str(hou.ui.orientationUpAxis()).split(".")[-1] if hou.isUIAvailable() else None
+    ok = (
+        outward(box)
+        and not outward(reverse)
+        and ref is not None
+        and flipped is not None
+        and math.isclose(ref, -8, abs_tol=1e-6)
+        and math.isclose(flipped, 8, abs_tol=1e-6)
+    )
+    report = {
+        "calibration": {
+            "box": ref,
+            "reverse": flipped,
+            "outward": outward(box),
+            "up": up,
+            "verified": ok,
+        },
+        "parts": {},
+        "offending_nodes": [],
+    }
+    for path in paths:
+        try:
+            node = hou.node(path)
+            geo = node.geometry()
+            if node.errors() or geo is None:
+                raise ValueError("Geometry unavailable or cook errors")
+            if compact and (
+                geo.intrinsicValue("primitivecount") > 10000
+                or geo.intrinsicValue("pointcount") > 100000
+                or geo.intrinsicValue("vertexcount") > 150000
+            ):
+                raise ValueError("Automatic inspection budget exceeded; use validate_geometry")
+            part = measure(geo)
+            state = "unknown" if part["unsupported"] or not part["shells"] else "pass"
+            for shell in part["shells"]:
+                volume = shell["signed_volume"]
+                if not ok or volume is None:
+                    shell["orientation"] = "unknown"
+                    if state == "pass":
+                        state = "unknown"
+                else:
+                    shell["orientation"] = "outward" if volume * ref > 0 else "inward"
+                if (
+                    shell["orientation"] == "inward"
+                    or shell["winding_conflicts"]
+                    or shell["nonmanifold_edges"]
+                    or shell["degenerate"]
+                ):
+                    state = "fail"
+            part["status"] = state
+            if state == "fail":
+                report["offending_nodes"].append(path)
+            part["shell_count"] = len(part["shells"])
+            part["orientation_counts"] = {
+                direction: sum(shell["orientation"] == direction for shell in part["shells"])
+                for direction in ("outward", "inward", "unknown")
+            }
+            part["totals"] = {
+                key: sum(shell[key] for shell in part["shells"])
+                for key in (
+                    "boundary_edges",
+                    "nonmanifold_edges",
+                    "degenerate",
+                    "winding_conflicts",
+                )
+            }
+            part["truncated"] = part["shell_count"] > 16
+            counts = part["orientation_counts"]
+            if not ok or part["unsupported"] or not part["shells"]:
+                action = "insufficient_evidence"
+            elif (
+                part["totals"]["winding_conflicts"]
+                or part["totals"]["nonmanifold_edges"]
+                or part["totals"]["degenerate"]
+            ):
+                action = "inspect_topology_first"
+            elif counts["inward"] and counts["outward"]:
+                action = "mixed_winding_isolate_shells"
+            elif counts["unknown"]:
+                action = "inspect_open_or_ambiguous_shells"
+            elif counts["inward"]:
+                action = "confirm_exterior_intent_before_reversing"
+            else:
+                action = "keep_winding"
+            part["action"] = action
+            part["whole_node_reverse"] = (
+                "review_only"
+                if action == "confirm_exterior_intent_before_reversing"
+                else "do_not_reverse"
+            )
+            part["would_flip_outward_to_inward"] = counts["outward"]
+            part["inspect_first_prim"] = {
+                direction: next(
+                    s["first_prim"] for s in part["shells"] if s["orientation"] == direction
+                )
+                for direction, total in counts.items()
+                if total
+            }
+            part["shells"].sort(key=lambda s: s["orientation"] == "outward")
+            part["shells"] = part["shells"][:16]
+            if compact:
+                del part["shells"]
+        except Exception as exc:
+            part = {
+                "status": "unknown",
+                "reason": str(exc)[:160],
+                "whole_node_reverse": "do_not_reverse",
+            }
+        report["parts"][path] = part
+    report["status"] = (
+        "fail"
+        if report["offending_nodes"]
+        else "unknown"
+        if not ok or any(p["status"] == "unknown" for p in report["parts"].values())
+        else "pass"
+    )
+    return json.dumps(report, allow_nan=False)
+
+
+def validate(paths: list[str], host: str, port: int, compact: bool = False) -> dict:
+    from .connection import ensure_connected, get_connection
+
+    if len(paths) > 64 or any(not p.startswith("/") or len(p) > 512 for p in paths):
+        raise ValueError("Provide up to 64 absolute SOP paths")
+    hou = ensure_connected(host, port)
+    conn = get_connection()
+    ns = conn.builtin.dict()
+    conn.builtin.exec(inspect.getsource(inspect_geometry), ns)
+    report = json.loads(ns["inspect_geometry"](hou, tuple(paths), compact))
+    if not isinstance(report, dict):
+        raise ValueError("Invalid geometry report")
+    return report
