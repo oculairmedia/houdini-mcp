@@ -40,6 +40,21 @@ If you try to import `hou`, you'll now receive a helpful error message:
 }
 ```
 
+## render_camera
+
+```python
+render_camera(camera_path="/obj/cam_polder_spring", frame=16, resolution=[1280, 720])
+```
+
+Use `render_camera` directly in full mode or as `call_tool` name in search mode.
+Requires an existing OBJ `cam` and integer frame. Resolution defaults to [1280, 720]
+(64–4096 per axis). Returns JSON text (camera_path, frame, resolution, renderer,
+format, sha256) followed by native MCP image/png. This is an OpenGL preview,
+not a final render. It passes the requested frame to a temporary OpenGL ROP
+without setting the global frame. Avoid concurrent scene edits;
+cooking and temporary nodes can affect caches and the scene dirty flag.
+Missing output, ROP errors, PNGs over 16 MB or dimension mismatch fail the call.
+
 ## render_viewport
 
 ### Parameter Schema

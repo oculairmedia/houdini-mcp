@@ -418,6 +418,7 @@ The server is organized into 15 modular tool categories in `houdini_mcp/tools/`:
 ### Rendering (`rendering.py`)
 | Tool | Description |
 |------|-------------|
+| `render_camera` | Capture an existing OBJ camera at an exact frame (native PNG + provenance) |
 | `render_viewport` | Render viewport with camera control |
 | `render_quad_view` | Render Front/Left/Top/Perspective views |
 | `list_render_nodes` | List all ROPs in /out |
