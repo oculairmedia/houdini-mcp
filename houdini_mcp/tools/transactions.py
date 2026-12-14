@@ -71,6 +71,10 @@ class TransactionConflict(RuntimeError):
     """Raised when undo would overwrite an intervening scene edit."""
 
 
+class RollbackConflict(TransactionConflict):
+    """The tool ran, but rollback could not verify its undo group."""
+
+
 class SceneTransaction(AbstractContextManager["SceneTransaction"]):
     def __init__(
         self,
@@ -103,7 +107,8 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
             raise RuntimeError("A scene transaction is already active")
         self.manager.active = self
         try:
-            self.record.before_revision = self.manager.revision()
+            if self.manager.capture_before:
+                self.record.before_revision = self.manager.revision()
             if self.record.policy == TransactionPolicy.CHECKPOINT_REQUIRED:
                 self.record.checkpoint_path = str(
                     self.manager.create_checkpoint(self.record.transaction_id)
@@ -127,15 +132,20 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
         try:
+            return self._complete(exc_type, exc, traceback)
+        finally:
+            self.manager.active = None
+            self.manager._transaction_lock.release()
+
+    def _complete(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
+        try:
             if self._undo_context is not None:
                 self._undo_context.__exit__(exc_type, exc, traceback)
         except Exception:
             self.record.result = "unknown_consistency"
             self.manager._finish(self.record)
-            self.manager.active = None
-            self.manager._transaction_lock.release()
             raise
-        try:
+        else:
             if exc_type is not None:
                 self.record.result = (
                     "rolled_back" if self.record.policy == TransactionPolicy.UNDOABLE else "failed"
@@ -143,6 +153,11 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 # The undo group is closed now; never undo while code may still run.
                 if self.record.policy == TransactionPolicy.UNDOABLE:
                     try:
+                        labels = self.manager.hou.undos.undoLabels()
+                        if not labels or labels[0] != self.record.undo_label:
+                            raise RollbackConflict(
+                                "Refusing rollback of an unrelated undo group"
+                            ) from exc
                         self.manager.hou.undos.performUndo()
                     except Exception as rollback_error:
                         self.record.result = "unknown_consistency"
@@ -153,12 +168,15 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 return False
 
             self.record.result = "committed"
+            if self.record.undo_label:
+                labels = self.manager.hou.undos.undoLabels()
+                if not labels or labels[0] != self.record.undo_label:
+                    # Empty groups need not create a Houdini undo entry. Do not
+                    # shadow the last real edit or assume the scene is unchanged.
+                    self.record.result = "no_undo_entry"
             self.record.after_revision = self.manager.revision()
             self.manager._finish(self.record)
             return False
-        finally:
-            self.manager.active = None
-            self.manager._transaction_lock.release()
 
 
 class TransactionManager:
@@ -170,9 +188,11 @@ class TransactionManager:
         checkpoint_dir: Path,
         audit_path: Path,
         checkpoint_retention: int = 3,
+        capture_before: bool = True,
     ) -> None:
         self.hou = hou
         self.revision = revision
+        self.capture_before = capture_before
         self.checkpoint_dir = checkpoint_dir
         self.audit_path = audit_path
         self.checkpoint_retention = max(1, checkpoint_retention)
@@ -233,24 +253,30 @@ class TransactionManager:
         return destination
 
     def undo_last_agent_action(self) -> TransactionRecord:
+        # Fast refusal avoids self-deadlock when called from inside the active
+        # transaction; the lock then makes revision/label check + undo atomic
+        # against concurrent commits.
         if self.active is not None:
             raise TransactionConflict("Cannot undo while a transaction is active")
-        committed = next(
-            (record for record in reversed(self.history) if record.result == "committed"), None
-        )
-        if committed is None:
-            raise TransactionConflict("No committed agent transaction to undo")
-        if committed.policy != TransactionPolicy.UNDOABLE:
-            raise TransactionConflict("Latest transaction is not Houdini-undoable")
-        if self.revision() != committed.after_revision:
-            raise TransactionConflict("Scene changed after the agent transaction")
-        labels = getattr(self.hou.undos, "undoLabels", lambda: [])()
-        if not labels or labels[0] != committed.undo_label:
-            raise TransactionConflict("Agent transaction is not the next undo operation")
-        self.hou.undos.performUndo()
-        committed.result = "undone"
-        self._append_audit(committed)
-        return committed
+        with self._transaction_lock:
+            if self.active is not None:
+                raise TransactionConflict("Cannot undo while a transaction is active")
+            committed = next(
+                (record for record in reversed(self.history) if record.result == "committed"), None
+            )
+            if committed is None:
+                raise TransactionConflict("No committed agent transaction to undo")
+            if committed.policy != TransactionPolicy.UNDOABLE:
+                raise TransactionConflict("Latest transaction is not Houdini-undoable")
+            if self.revision() != committed.after_revision:
+                raise TransactionConflict("Scene changed after the agent transaction")
+            labels = getattr(self.hou.undos, "undoLabels", lambda: [])()
+            if not labels or labels[0] != committed.undo_label:
+                raise TransactionConflict("Agent transaction is not the next undo operation")
+            self.hou.undos.performUndo()
+            committed.result = "undone"
+            self._append_audit(committed)
+            return committed
 
     def _finish(self, record: TransactionRecord) -> None:
         record.duration_ms = max(0, int((time.monotonic() - record.started_at) * 1000))

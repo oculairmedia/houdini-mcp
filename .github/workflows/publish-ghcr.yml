@@ -1,9 +1,8 @@
 name: Publish Docker Image (GHCR)
 
 on:
+  workflow_call:
   push:
-    branches:
-      - main
     tags:
       - "v*.*.*"
 
@@ -32,8 +31,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
 
       - name: Build and push

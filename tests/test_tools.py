@@ -56,7 +56,11 @@ class TestGetSceneInfo:
         """Test get_scene_info handles connection errors."""
         from houdini_mcp.tools import get_scene_info
 
-        with patch("houdini_mcp.connection.rpyc") as mock_rpyc:
+        # Exercise connection failure and retries without real backoff waits.
+        with (
+            patch("houdini_mcp.connection.rpyc") as mock_rpyc,
+            patch("houdini_mcp.connection.time.sleep"),
+        ):
             mock_rpyc.classic.connect.side_effect = ConnectionError("Connection refused")
             result = get_scene_info("localhost", 18811)
 

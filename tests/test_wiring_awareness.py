@@ -1,0 +1,98 @@
+from unittest.mock import Mock
+
+import pytest
+
+from houdini_mcp.tools import connect_nodes
+from tests.conftest import MockHouNode
+
+
+@pytest.mark.parametrize(
+    "before,after,state",
+    [
+        ([], [], None),
+        (["old"], ["old"], None),
+        (["old"], [], None),
+        (["old"], ["old", "broken input"], "new_errors"),
+        (RuntimeError("unavailable"), [], "unknown"),
+        ([], RuntimeError("unavailable"), "unknown"),
+    ],
+)
+def test_destination_error_delta(mock_connection, before, after, state):
+    src = MockHouNode(path="/obj/source", name="source")
+    dst = MockHouNode(path="/obj/dest", name="dest")
+    for node in (src, dst):
+        mock_connection.add_node(node)
+    dst.errors = Mock(side_effect=[before, after])
+    dst.cook = Mock()
+    result = connect_nodes(src.path(), dst.path())
+    assert result["status"] == "success"
+    assert dst.inputs()[0] is src
+    assert result.get("diagnostics", {}).get("state") == state
+    if state == "new_errors":
+        assert result["diagnostics"]["findings"][0]["errors"] == ["broken input"]
+    dst.cook.assert_not_called()
+
+
+def test_downstream_change_in_diamond_with_cycle(mock_connection):
+    src, dst, left, right, end = [
+        MockHouNode(path="/obj/" + n, name=n) for n in ("src", "dst", "left", "right", "end")
+    ]
+    for node in (src, dst, left, right, end):
+        mock_connection.add_node(node)
+    left.setInput(0, dst)
+    right.setInput(0, dst)
+    end.setInput(0, left)
+    end.setInput(1, right)
+    left.setInput(1, end)
+    end.errors = Mock(
+        side_effect=lambda: ["old", "missing geometry"] if src in dst.inputs() else ["old"]
+    )
+    result = connect_nodes(src.path(), dst.path())
+    assert result["diagnostics"]["findings"] == [
+        {"node": end.path(), "count": 1, "errors": ["missing geometry"]}
+    ]
+    assert end.errors.call_count == 2
+
+
+def test_post_write_disconnect_does_not_invite_retry(mock_connection, monkeypatch):
+    src = MockHouNode(path="/obj/src", name="src")
+    dst = MockHouNode(path="/obj/dst", name="dst")
+    for node in (src, dst):
+        mock_connection.add_node(node)
+    dst.errors = Mock(side_effect=[[], TimeoutError("late")])
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = connect_nodes(src.path(), dst.path())
+    assert dst.inputs()[0] is src
+    assert result["retry_safe"] is False and result["outcome"] == "unknown"
+    disconnect.assert_called_once()
+
+
+def test_large_graph_reports_incomplete_inspection(mock_connection):
+    src, *chain = [MockHouNode(path=f"/obj/n{i}", name=f"n{i}") for i in range(12)]
+    for node in [src, *chain]:
+        mock_connection.add_node(node)
+    for i in range(1, len(chain)):
+        chain[i].setInput(0, chain[i - 1])
+    chain[9].errors = Mock()
+    chain[-1].errors = Mock(side_effect=[[], ["output failed"]])
+    diagnostics = connect_nodes(src.path(), chain[0].path())["diagnostics"]
+    assert diagnostics["truncated"] and diagnostics["checked"] == 10
+    assert diagnostics["findings"][0]["node"] == chain[-1].path()
+    chain[9].errors.assert_not_called()
+
+
+def test_flagged_outputs_win_over_other_branches():
+    from houdini_mcp.tools.wiring import _downstream
+
+    root = MockHouNode(path="/obj/root")
+    children = [MockHouNode(path=f"/obj/out{i}") for i in range(14)]
+    for child in children:
+        child.setDisplayFlag(False)
+        child.setRenderFlag(False)
+        child.setInput(0, root)
+    children[-1].setDisplayFlag(True)
+    children[-2].setRenderFlag(True)
+    selected, truncated = _downstream(root)
+    assert truncated and len(selected) == 10
+    assert all(child.path() in selected for child in children[-2:])

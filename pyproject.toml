@@ -36,7 +36,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+companion = ["numpy>=1.24"]
 dev = [
+    "numpy>=1.24",
+    "pytest-benchmark>=4.0.0",
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "pytest-asyncio>=0.23.0",
@@ -55,11 +58,12 @@ Repository = "https://github.com/oculairmedia/houdini-mcp"
 Issues = "https://github.com/oculairmedia/houdini-mcp/issues"
 
 [project.scripts]
+houdini-agent = "houdini_companion.cli:main"
 houdini-mcp = "houdini_mcp.server:run_server"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["houdini_mcp*"]
+include = ["houdini_mcp*", "houdini_companion*"]
 
 # Ruff configuration (replaces black, isort, flake8)
 [tool.ruff]
@@ -118,12 +122,13 @@ filterwarnings = [
     "ignore::PendingDeprecationWarning",
 ]
 markers = [
+    "performance: companion performance budgets and deterministic hot-path checks",
     "integration: requires a live Houdini hrpyc server",
 ]
 
 # Coverage configuration
 [tool.coverage.run]
-source = ["houdini_mcp"]
+source = ["houdini_mcp", "houdini_companion"]
 branch = true
 omit = [
     "*/tests/*",

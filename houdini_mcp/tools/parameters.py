@@ -5,15 +5,39 @@ including parameter schema introspection.
 """
 
 import logging
+from difflib import get_close_matches
+from itertools import islice
 from typing import Any
 
 from ._common import (
     _add_response_metadata,
     ensure_connected,
     handle_connection_errors,
+    is_connection_error,
 )
 
 logger = logging.getLogger("houdini_mcp.tools.parameters")
+
+
+def _missing_parameter(node: Any, name: str, message: str) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": "error", "message": message}
+    if not name or len(name) > 128:
+        return result
+    try:
+        # Bound name lookups on remote nodes. Never evaluate parameter values.
+        names = {p.name() for p in islice(node.parms(), 64)}
+        if hasattr(node, "parmTuples"):
+            names.update(p.name() for p in islice(node.parmTuples(), 32))
+        matches = get_close_matches(
+            name, sorted(n for n in names if len(n) <= 128), n=3, cutoff=0.65
+        )
+        if matches:
+            result["suggestions"] = matches
+    except Exception as exc:
+        if is_connection_error(exc):
+            raise
+        logger.debug("Parameter suggestions unavailable", exc_info=True)
+    return result
 
 
 @handle_connection_errors("set_parameter")
@@ -42,10 +66,9 @@ def set_parameter(
         # Try parmTuple for vector parameters
         parm_tuple = node.parmTuple(param_name)
         if parm_tuple is None:
-            return {
-                "status": "error",
-                "message": f"Parameter not found: {param_name} on {node_path}",
-            }
+            return _missing_parameter(
+                node, param_name, f"Parameter not found: {param_name} on {node_path}"
+            )
         # Set tuple value
         if isinstance(value, (list, tuple)):
             parm_tuple.set(value)
@@ -161,10 +184,9 @@ def get_parameter_schema(
         if prefers_tuple:
             parm_tuple = node.parmTuple(parm_name)
             if parm_tuple is None:
-                return {
-                    "status": "error",
-                    "message": f"Parameter not found: {parm_name} on node {node_path}",
-                }
+                return _missing_parameter(
+                    node, parm_name, f"Parameter not found: {parm_name} on node {node_path}"
+                )
             parm_template = parm_tuple.parmTemplate()
         else:
             parm = node.parm(parm_name)
@@ -173,10 +195,9 @@ def get_parameter_schema(
             else:
                 parm_tuple = node.parmTuple(parm_name)
                 if parm_tuple is None:
-                    return {
-                        "status": "error",
-                        "message": f"Parameter not found: {parm_name} on node {node_path}",
-                    }
+                    return _missing_parameter(
+                        node, parm_name, f"Parameter not found: {parm_name} on node {node_path}"
+                    )
                 parm_template = parm_tuple.parmTemplate()
 
         # When we only requested one parameter, we expect to include it even if

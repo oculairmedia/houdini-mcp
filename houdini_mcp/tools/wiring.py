@@ -8,8 +8,10 @@ import logging
 from typing import Any
 
 from ._common import (
+    _handle_connection_error,
     ensure_connected,
     handle_connection_errors,
+    is_connection_error,
 )
 
 logger = logging.getLogger("houdini_mcp.tools.wiring")
@@ -117,10 +119,11 @@ def connect_nodes(
             f"Disconnecting existing connection from {existing_src.path()} to {dst_path}[{dst_input_index}]"
         )
 
-    # Make the connection
+    observed, truncated = _downstream(dst_node)
+    before = [_reported_errors(node) for node in observed.values()]
     dst_node.setInput(dst_input_index, src_node, src_output_index)
 
-    return {
+    result = {
         "status": "success",
         "message": f"Connected {src_path} -> {dst_path}",
         "source_node": src_path,
@@ -128,6 +131,95 @@ def connect_nodes(
         "source_output_index": src_output_index,
         "destination_input_index": dst_input_index,
     }
+    findings = []
+    unknown = 0
+    for (path, node), old in zip(observed.items(), before, strict=True):
+        try:
+            current = _reported_errors(node)
+        except Exception as exc:
+            if not is_connection_error(exc):
+                raise
+            failure = _handle_connection_error(exc, "connect_nodes")
+            failure.update(outcome="unknown", retry_safe=False, phase="post_write_diagnostics")
+            return failure
+        if old is None or current is None:
+            unknown += 1
+            continue
+        new = sorted(current - old)
+        if new:
+            findings.append({"node": path, "count": len(new), "errors": [e[:160] for e in new[:2]]})
+    if findings or unknown or truncated:
+        diagnostics: dict[str, Any] = {"state": "new_errors" if findings else "unknown"}
+        if findings:
+            diagnostics["findings"] = findings[:2]
+        if unknown:
+            diagnostics["unavailable"] = unknown
+        if truncated or len(findings) > 2:
+            diagnostics.update(truncated=True, checked=len(observed) - unknown)
+        result["diagnostics"] = diagnostics
+    return result
+
+
+def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
+    """Keep nearby coverage and spend two extra probes on important outputs."""
+    nodes = [root]
+    seen = {root.path(): root}
+    incomplete = False
+    terminals = set()
+    edges = 0
+    for node in nodes:
+        try:
+            children = node.outputs()
+            if not children:
+                terminals.add(node.path())
+            for child in children:
+                edges += 1
+                if edges > 4 * limit:
+                    incomplete = True
+                    break
+                path = child.path()
+                if path in seen:
+                    continue
+                if len(nodes) == 2 * limit:
+                    incomplete = True
+                    continue
+                seen[path] = child
+                nodes.append(child)
+        except Exception as exc:
+            if is_connection_error(exc):
+                raise
+            incomplete = True
+        if edges > 4 * limit:
+            break
+    if len(seen) <= limit:
+        return seen, incomplete
+
+    nearby = dict(list(seen.items())[:limit])
+    priorities = []
+    for order, (path, node) in enumerate(list(seen.items())[limit:]):
+        flagged = False
+        for flag in ("isDisplayFlagSet", "isRenderFlagSet"):
+            try:
+                if getattr(node, flag, lambda: False)():
+                    flagged = True
+                    break
+            except Exception as exc:
+                if is_connection_error(exc):
+                    raise
+        priorities.append((not flagged, path not in terminals, order, path))
+    for _, _, _, path in sorted(priorities)[:2]:
+        nearby[path] = seen[path]
+    return nearby, incomplete or len(nearby) < len(seen)
+
+
+def _reported_errors(node: Any) -> set[str] | None:
+    """Read last-cook messages without triggering a cook or inferring causality."""
+    try:
+        return set(node.errors())
+    except Exception as exc:
+        if is_connection_error(exc):
+            raise
+        return None
 
 
 @handle_connection_errors("disconnect_node_input")
