@@ -82,6 +82,56 @@ def test_large_graph_reports_incomplete_inspection(mock_connection):
     chain[9].errors.assert_not_called()
 
 
+@pytest.mark.parametrize("depth", [17, 23, 31, 32, 50])
+def test_long_chain_probes_are_bounded(mock_connection, depth):
+    src, *chain = [MockHouNode(path=f"/obj/x{i}", name=f"x{i}") for i in range(depth + 2)]
+    for node in [src, *chain]:
+        mock_connection.add_node(node)
+    for i in range(1, len(chain)):
+        chain[i].setInput(0, chain[i - 1])
+    end = chain[-1]
+    end.errors = Mock(side_effect=[[], ["missing geometry"]])
+    report = connect_nodes(src.path(), chain[0].path())["diagnostics"]
+    assert report["checked"] == 10 and report["truncated"]
+    if depth < 32:
+        assert report["findings"][0]["node"] == end.path()
+    else:
+        assert report["state"] == "unknown"
+        end.errors.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["split", "join", None])
+def test_branch_interiors_are_checked_alongside_visible_outputs(mock_connection, fault):
+    nodes = [MockHouNode(path=f"/obj/b{i}", name=f"b{i}") for i in range(16)]
+    for node in nodes:
+        node.setDisplayFlag(False)
+        node.setRenderFlag(False)
+        mock_connection.add_node(node)
+    src, dst, *branches = nodes
+    for node in branches[:7]:
+        node.setInput(0, dst)
+    split, left, right, join, display, render, other = branches[7:]
+    split.setInput(0, branches[0])
+    left.setInput(0, split)
+    right.setInput(0, split)
+    join.setInput(0, left)
+    join.setInput(1, right)
+    for node in (display, render, other):
+        node.setInput(0, join)
+    display.setDisplayFlag(True)
+    render.setRenderFlag(True)
+    for name, node in [("split", split), ("join", join), ("display", display), ("render", render)]:
+        node.errors = Mock(side_effect=[["old"], ["old", "new"] if name == fault else ["old"]])
+    report = connect_nodes(src.path(), dst.path())["diagnostics"]
+    assert report["checked"] == 10 and report["truncated"]
+    assert all(n.errors.call_count == 2 for n in (split, join, display, render))
+    if fault:
+        expected = split if fault == "split" else join
+        assert report["findings"] == [{"node": expected.path(), "count": 1, "errors": ["new"]}]
+    else:
+        assert report["state"] == "unknown" and "findings" not in report
+
+
 def test_flagged_outputs_win_over_other_branches():
     from houdini_mcp.tools.wiring import _downstream
 
