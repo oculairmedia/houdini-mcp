@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from houdini_mcp.tools import connect_nodes
+from houdini_mcp.tools import connect_nodes, disconnect_node_input
 from tests.conftest import MockHouNode
 
 
@@ -54,6 +54,50 @@ def test_downstream_change_in_diamond_with_cycle(mock_connection):
     assert end.errors.call_count == 2
 
 
+@pytest.mark.parametrize("dirty", [True, False])
+def test_pending_cook_is_not_fresh_evidence(mock_connection, dirty):
+    src, dst, out = [MockHouNode(path=f"/obj/{n}", name=n) for n in ("src", "dst", "out")]
+    for node in (src, dst, out):
+        mock_connection.add_node(node)
+    out.setInput(0, dst)
+    out.needsToCook = lambda: dirty and src in dst.inputs()
+    out.errors = Mock(side_effect=[[], ["cached error"]])
+    out.cook = Mock()
+    report = connect_nodes(src.path(), dst.path())["diagnostics"]
+    if dirty:
+        assert report == {"state": "unknown", "pending_cook": [out.path()]}
+        out.errors.assert_called_once()
+    else:
+        assert report["state"] == "new_errors"
+        assert report["findings"][0]["node"] == out.path()
+    out.cook.assert_not_called()
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_disconnect_during_wire_write_is_ambiguous(mock_connection, monkeypatch, applied):
+    src = MockHouNode(path="/obj/src", name="src")
+    dst = MockHouNode(path="/obj/dst", name="dst")
+    for node in (src, dst):
+        mock_connection.add_node(node)
+    original = dst.setInput
+
+    def lost_reply(*args):
+        if applied:
+            original(*args)
+        raise TimeoutError("result expired")
+
+    dst.setInput = Mock(side_effect=lost_reply)
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = connect_nodes(src.path(), dst.path())
+    assert (src in dst.inputs()) is applied
+    assert result["status"] == "error" and result["outcome"] == "unknown"
+    assert result["phase"] == "wire_write" and result["retry_safe"] is False
+    assert result["destination_node"] == dst.path() and result["destination_input_index"] == 0
+    dst.setInput.assert_called_once()
+    disconnect.assert_called_once()
+
+
 def test_post_write_disconnect_does_not_invite_retry(mock_connection, monkeypatch):
     src = MockHouNode(path="/obj/src", name="src")
     dst = MockHouNode(path="/obj/dst", name="dst")
@@ -80,6 +124,162 @@ def test_large_graph_reports_incomplete_inspection(mock_connection):
     assert diagnostics["truncated"] and diagnostics["checked"] == 10
     assert diagnostics["findings"][0]["node"] == chain[-1].path()
     chain[9].errors.assert_not_called()
+
+
+@pytest.mark.parametrize("depth", [17, 23, 31, 32, 50])
+def test_long_chain_probes_are_bounded(mock_connection, depth):
+    src, *chain = [MockHouNode(path=f"/obj/x{i}", name=f"x{i}") for i in range(depth + 2)]
+    for node in [src, *chain]:
+        mock_connection.add_node(node)
+    for i in range(1, len(chain)):
+        chain[i].setInput(0, chain[i - 1])
+    end = chain[-1]
+    end.errors = Mock(side_effect=[[], ["missing geometry"]])
+    report = connect_nodes(src.path(), chain[0].path())["diagnostics"]
+    assert report["checked"] == 10 and report["truncated"]
+    if depth < 32:
+        assert report["findings"][0]["node"] == end.path()
+    else:
+        assert report["state"] == "unknown"
+        end.errors.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["split", "join", None])
+def test_branch_interiors_are_checked_alongside_visible_outputs(mock_connection, fault):
+    nodes = [MockHouNode(path=f"/obj/b{i}", name=f"b{i}") for i in range(16)]
+    for node in nodes:
+        node.setDisplayFlag(False)
+        node.setRenderFlag(False)
+        mock_connection.add_node(node)
+    src, dst, *branches = nodes
+    for node in branches[:7]:
+        node.setInput(0, dst)
+    split, left, right, join, display, render, other = branches[7:]
+    split.setInput(0, branches[0])
+    left.setInput(0, split)
+    right.setInput(0, split)
+    join.setInput(0, left)
+    join.setInput(1, right)
+    for node in (display, render, other):
+        node.setInput(0, join)
+    display.setDisplayFlag(True)
+    render.setRenderFlag(True)
+    for name, node in [("split", split), ("join", join), ("display", display), ("render", render)]:
+        node.errors = Mock(side_effect=[["old"], ["old", "new"] if name == fault else ["old"]])
+    report = connect_nodes(src.path(), dst.path())["diagnostics"]
+    assert report["checked"] == 10 and report["truncated"]
+    assert all(n.errors.call_count == 2 for n in (split, join, display, render))
+    if fault:
+        expected = split if fault == "split" else join
+        assert report["findings"] == [{"node": expected.path(), "count": 1, "errors": ["new"]}]
+    else:
+        assert report["state"] == "unknown" and "findings" not in report
+
+
+@pytest.mark.parametrize("depth", [15, 18, 21, 26, 29])
+@pytest.mark.parametrize("fault", [True, False])
+def test_late_fork_keeps_display_output(mock_connection, depth, fault):
+    src, *chain, side, display = [
+        MockHouNode(path=f"/obj/f{i}", name=f"f{i}") for i in range(depth + 4)
+    ]
+    for node in [src, *chain, side, display]:
+        node.setDisplayFlag(node is display)
+        node.setRenderFlag(False)
+        mock_connection.add_node(node)
+    for i in range(1, len(chain)):
+        chain[i].setInput(0, chain[i - 1])
+    for node in (side, display):
+        node.setInput(0, chain[-1])
+    display.errors = Mock(side_effect=lambda: ["new"] if fault and src in chain[0].inputs() else [])
+    report = connect_nodes(src.path(), chain[0].path())["diagnostics"]
+    assert report["checked"] == 10 and report["truncated"]
+    assert display.errors.call_count == 2
+    if fault:
+        assert report["findings"][0]["node"] == display.path()
+    else:
+        assert report["state"] == "unknown" and "findings" not in report
+
+
+@pytest.mark.parametrize("failure", ["missing", "wrong_output", "unavailable", "clean"])
+def test_connection_readback(mock_connection, failure):
+    src = MockHouNode(path="/obj/src", name="src")
+    dst = MockHouNode(path="/obj/dst", name="dst")
+    for node in (src, dst):
+        mock_connection.add_node(node)
+    original = dst.setInput
+    if failure == "missing":
+        dst.setInput = Mock()
+    elif failure == "wrong_output":
+        dst.setInput = lambda slot, source, _output: original(slot, source, 1)
+    elif failure == "unavailable":
+        dst.inputConnections = Mock(side_effect=RuntimeError("unavailable"))
+    result = connect_nodes(src.path(), dst.path())
+    if failure in ("missing", "wrong_output"):
+        assert result["status"] == "partial" and result["error"] == "wire_mismatch"
+        assert result["retry_safe"] is False
+    elif failure == "unavailable":
+        assert result["diagnostics"]["wire"] == "unverified"
+    else:
+        assert result["status"] == "success" and "diagnostics" not in result
+
+
+@pytest.mark.parametrize("case", ["negative", "empty", "indirect", "unavailable"])
+def test_disconnect_preflight_never_writes_unverified_slots(mock_connection, case):
+    node = MockHouNode(path="/obj/target", name="target")
+    mock_connection.add_node(node)
+    node.setInput(0, MockHouNode() if case == "negative" else None)
+    node.setInput = Mock()
+    if case == "indirect":
+        wire = Mock()
+        wire.inputIndex.return_value = 0
+        node.inputConnections = Mock(return_value=[wire])
+    elif case == "unavailable":
+        node.inputConnections = Mock(side_effect=RuntimeError("stale"))
+    result = disconnect_node_input(node.path(), -1 if case == "negative" else 0)
+    node.setInput.assert_not_called()
+    assert result["status"] == ("success" if case == "empty" else "error")
+
+
+@pytest.mark.parametrize("case", ["ignored", "unavailable", "timeout", "clean"])
+def test_disconnect_verifies_requested_slot(mock_connection, monkeypatch, case):
+    node = MockHouNode(path="/obj/target", name="target")
+    mock_connection.add_node(node)
+    src = MockHouNode()
+    node.setInput(0, src)
+    node.setInput(2, src)
+    node.setInput = Mock(wraps=None if case == "ignored" else node.setInput)
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    if case in ("timeout", "unavailable"):
+        node.inputConnections = Mock(
+            side_effect=TimeoutError() if case == "timeout" else RuntimeError()
+        )
+    result = disconnect_node_input(node.path(), 2)
+    node.setInput.assert_called_once_with(2, None)
+    assert node.inputs()[0] is src
+    assert disconnect.call_count == int(case == "timeout")
+    if case == "clean":
+        assert result["status"] == "success" and node.inputs()[2] is None
+    else:
+        assert result["retry_safe"] is False
+        assert result["status"] == ("partial" if case == "ignored" else "error")
+
+
+def test_reorder_keeps_output_indexes_and_untouched_tail(mock_connection):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    src = MockHouNode()
+    for slot in range(3):
+        dst.setInput(slot, src, slot + 1)
+    dst.setInput = Mock(wraps=dst.setInput)
+    for bad in ([0, 0], [2, 0]):
+        assert reorder_inputs(dst.path(), bad)["status"] == "error"
+    dst.setInput.assert_not_called()
+    assert reorder_inputs(dst.path(), [1, 0])["status"] == "success"
+    assert [wire.outputIndex() for wire in dst.inputConnections()] == [2, 1, 3]
+    assert dst.setInput.call_count == 2
 
 
 def test_flagged_outputs_win_over_other_branches():

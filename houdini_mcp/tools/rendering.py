@@ -23,6 +23,17 @@ from ._common import (
 logger = logging.getLogger("houdini_mcp.tools.rendering")
 
 
+def _bind_camera(rop: Any, camera: Any) -> None:
+    path = camera.path()
+    parm = rop.parm("camera")
+    if parm is None:
+        raise ValueError(f"{rop.path()} has no camera parameter")
+    parm.set(path)
+    resolved = parm.evalAsNode()
+    if resolved is None or resolved.path() != path:
+        raise ValueError(f"{rop.path()} camera did not resolve to {path}; render cancelled")
+
+
 def _get_remote_modules():
     """Get remote os and tempfile modules via RPyC for file operations on Houdini machine."""
     conn = get_connection()
@@ -262,7 +273,7 @@ def render_viewport(
                 if rop is None:
                     rop = out_context.createNode("opengl", rop_name)
 
-                rop.parm("camera").set(camera.path())
+                _bind_camera(rop, camera)
                 rop.parm("picture").set(output_path)
                 if rop.parm("tres"):
                     rop.parm("tres").set(True)
@@ -280,7 +291,7 @@ def render_viewport(
                 if rop is None:
                     rop = out_context.createNode("karma", rop_name)
 
-                rop.parm("camera").set(camera.path())
+                _bind_camera(rop, camera)
                 rop.parm("picture").set(output_path)
                 if rop.parm("resolutionx"):
                     rop.parm("resolutionx").set(width)
@@ -566,7 +577,7 @@ def render_quad_view(
                 try:
                     # Configure and render
                     if renderer.lower() == "opengl":
-                        rop.parm("camera").set(camera.path())
+                        _bind_camera(rop, camera)
                         rop.parm("picture").set(output_path)
                         if rop.parm("tres"):
                             rop.parm("tres").set(True)
@@ -578,7 +589,7 @@ def render_quad_view(
                             rop.parm("trange").set(0)
                         rop.render()
                     elif renderer.lower() == "karma":
-                        rop.parm("camera").set(camera.path())
+                        _bind_camera(rop, camera)
                         rop.parm("picture").set(output_path)
                         if rop.parm("resolutionx"):
                             rop.parm("resolutionx").set(width)

@@ -263,6 +263,7 @@ def apply_response_cap(
 
     # Preserve essential metadata fields (small, informative)
     essential_fields = [
+        "geometry_checks",
         "node_path",
         "root_path",
         "path",

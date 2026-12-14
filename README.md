@@ -1,17 +1,17 @@
 # Houdini MCP Server
 
-Inspect scenes, build procedural networks and look up Houdini documentation from an MCP client or Python. The external server connects to Houdini's built-in `hrpyc` listener. No Houdini plugin is required for core tools.
+Inspect scenes, edit procedural networks and search local SideFX documentation from an MCP client. Core tools use Houdini's built-in `hrpyc` listener. No plugin is required.
 
 ## Quick start
 
-1. In Houdini's Python Shell, run `import hrpyc; hrpyc.start_server(port=18811)` if the listener is not already running. Keep classic RPC on a trusted private connection: it permits Python execution.
-2. From this checkout, using Python 3.11+, run `python -m pip install .` and then `python -m houdini_mcp`. By default both processes use the same machine.
-3. Connect a Streamable HTTP client to `http://127.0.0.1:3055/mcp`. Check `http://127.0.0.1:3055/health` for server health; this alone does not verify Houdini connectivity.
-4. Try a read-only request: `search_tools` with `{"query":"get scene info"}`, then `call_tool` with `{"name":"get_scene_info","arguments":{}}`. Verify the returned Houdini version and scene before editing.
+1. From this checkout, install with Python 3.11 or newer: `python -m pip install .`.
+2. Run `python -m houdini_mcp` and connect your Streamable HTTP client to `http://127.0.0.1:3055/mcp`. The [offline help index](#offline-help-and-direct-python-access) works without a running Houdini session.
+3. For scene access, run `import hrpyc; hrpyc.start_server(port=18811)` in Houdini's Python Shell if the listener isn't already running. Keep RPC on a trusted private connection: it permits Python execution.
+4. Call `search_tools` with `{"query":"get scene info"}`, then `call_tool` with `{"name":"get_scene_info","arguments":{}}`. Verify the scene before making edits. `/health` checks the server, not the Houdini connection.
 
-The default catalog exposes three tools, not the entire schema list. In a local `o200k_base` measurement, the initial catalog fell from 8,793 to 468 tokens. That excludes later searches and tool results. Use `MCP_TOOL_PROFILE=full` if your client requires per-tool approval.
+Upgrading to FastMCP 4.2.9 and MCP SDK 2.3.0? Replace SSE with Streamable HTTP or stdio, remove `HOUDINI_BACKEND=legacy`, and reconnect clients to refresh tool schemas. Use `MCP_TOOL_PROFILE=full` for clients that require per-tool approvals.
 
-**Upgrading:** FastMCP 4.2.9 and MCP SDK 2.3.0 replace the older stack. Remove `HOUDINI_BACKEND=legacy`, use `/mcp` instead of SSE, and reconnect clients to refresh cached schemas. See [offline help](#offline-help-and-direct-python-access) for the documentation index.
+In a local `o200k_base` measurement, compact discovery reduced initial schema tokens from 8,793 to 468. This excludes subsequent searches and results.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ Architecture Decision Records (ADRs) live in [`docs/adr/`](docs/adr/):
 
 ## Features
 
-- **45 direct tools** available through compact discovery or the full profile
+- **Compact discovery** - Three default entry points for 45 core tools, with optional [resources and tasks](#mcp-resources-and-tasks)
 - **Full hou module access** - Execute any Houdini Python code remotely
 - **Scene management** - Create, load, save scenes
 - **Node operations** - Create, delete, modify nodes and parameters
@@ -43,7 +43,7 @@ Architecture Decision Records (ADRs) live in [`docs/adr/`](docs/adr/):
 - **Connection management** - Auto-reconnect with exponential backoff + jitter
 - **Error handling** - Consistent error responses with recovery hints
 - **Response optimization** - Size limits, truncation, AI summarization
-- **Node type caching** - Stale data remains readable while failed refreshes are retried
+- **In-memory caching** - Node type cache with TTL for performance
 
 ## Prerequisites
 
@@ -95,7 +95,7 @@ The Houdini plugin runs the MCP server directly inside Houdini, using stdio tran
    
    # Or from Houdini's Python Shell
    import subprocess
-   subprocess.run(["pip", "install", "fastmcp"])
+   subprocess.run(["pip", "install", "fastmcp==4.2.9", "mcp==2.3.0"], check=True)
    ```
 
 4. Restart Houdini and find the "Houdini MCP" shelf
@@ -226,13 +226,81 @@ Named undo groups cover `create_node`, `delete_node`, `set_parameter`,
 `connect_nodes`, `disconnect_node_input`, `reorder_inputs`, `set_node_flags`,
 `create_material`, `assign_material`, `layout_children`, `set_node_color`,
 `set_node_position` and `create_network_box`. Undo requires both a matching
-scene signature and the agent's group at the top of Houdini's undo stack.
+signature for the affected paths and the agent's group at the top of Houdini's undo stack.
+Standard edits inspect the named nodes, not their entire descendant networks. This
+does not detect unrecorded edits to unrelated nodes or descendants. If verification
+fails after a tool returns success, inspect the scene before retrying: the edit may
+already be present. New nodes use native placement, not a full network relayout.
 The signature ignores position and color. Never retry an uncertain write blindly.
 
 Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,
 `create_render_node`, `set_render_settings`, `render_quad_view`, `render_viewport`,
 `capture_multiple_panes` and `capture_pane_screenshot`. Do not assume these
 operations or their filesystem effects can be undone through this API.
+
+## MCP resources and tasks
+
+Exact `search_houdini_docs` page results include a `uri`. Read it with
+`client.read_resource(uri)` and follow `next_uri` for 1,500-character pages.
+The server marks these pages private with a zero cache lifetime. A changed document invalidates
+the handle even on same-version rebuilds; repeat the lookup to recover.
+Handles identify content, not users or permissions. No scene access is needed.
+
+With an index installed, this example reads a page without contacting Houdini:
+
+```python
+import asyncio
+import json
+from fastmcp import Client
+
+async def read_box():
+    async with Client("http://127.0.0.1:3055/mcp") as client:
+        result = await client.call_tool("search_houdini_docs", {"query": "nodes/sop/box"})
+        uri = json.loads(result.content[0].text)["uri"]
+        page = json.loads((await client.read_resource(uri))[0].text)
+        print(page["text"])
+
+asyncio.run(read_box())
+```
+
+Use `client.listen(resource_subscriptions=["houdini://docs/index"])` as an
+async context manager and refetch the index on notification or reconnect.
+The server checks local index metadata once per second. Events can coalesce;
+clients without subscriptions should poll the resource. This is not a scene watcher.
+
+With `HOUDINI_COMPANION_TOOLS=1`, subscribe separately to `houdini://scene/changes`.
+The gateway samples companion health once per second and notifies listeners when
+the session, scene, event cursor or availability changes. Refetch the resource,
+then call `companion_events` with your **previous** cursor. Refresh observations
+on identity changes or gaps. `unavailable` means no current evidence. This is
+not a complete edit history: only events the companion recorded are observable.
+
+For read-only background checks install `pip install '.[tasks]'` and set
+`MCP_INDEX_TASKS=1` in the server process. Clients with the extra installed:
+
+```python
+from fastmcp_tasks import call_tool_task
+
+async def verify(client):
+    task = await call_tool_task(client, "check_local_index")
+    await task.wait(timeout=30)
+    return await task.result()
+```
+
+Use `await task.cancel()` to request cancellation. The default worker is
+process-local. With both options enabled, `await_companion_job` accepts the
+`job_id`, `session_id` and `scene_id` of an existing render or other job.
+It returns a compact receipt after completion or a 30-second polling budget.
+If still running, observe the same ID again. Cancelling the observer never
+cancels or restarts the original work; use `companion_cancel` explicitly.
+The task queue is
+process-local, not durable across restarts. Ordinary clients can call the tool
+synchronously. This checks SQLite integrity only, not content or scene validity.
+For the synthetic full vs search benchmark install `.[benchmark]` and run
+`python scripts/benchmark_mcp_journey.py`. The benchmark searches a synthetic index,
+reads a page and checks summarization status. One local run used 11,356 tokens in
+three calls with `full` versus 1,599 in four calls with `search`. This counts
+serialized schemas, requests and outputs, not model inference or protocol framing.
 
 ## Configuration
 
@@ -251,6 +319,7 @@ Environment variables:
 | `HOUDINI_MCP_CHECKPOINT_DIR` | system temp / houdini-mcp-checkpoints | Checkpoint folder |
 | `HOUDINI_MCP_TRANSACTION_AUDIT` | system temp / houdini-mcp-transactions.jsonl | Transaction audit file |
 | `MCP_PORT` | `3055` | MCP server HTTP port |
+| `MCP_INDEX_TASKS` | `0` | Set to `1` with the `tasks` extra to expose native offline index integrity checks |
 | `MCP_TRANSPORT` | `http` | Streamable HTTP or stdio; SSE transport is removed |
 | `MCP_TOOL_PROFILE` | `search` | Compact BM25 discovery or `full` for direct tools |
 | `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |
@@ -620,7 +689,7 @@ python -m houdini_mcp
 
 ```
 houdini_mcp/
-├── server.py              # FastMCP registration and discovery profiles
+├── server.py              # FastMCP tools, resources and discovery profiles
 ├── connection.py          # RPyC connection with retry/backoff
 └── tools/                 # Modular tool implementations
     ├── _common.py         # Shared utilities, error handling
