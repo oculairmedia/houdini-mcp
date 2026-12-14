@@ -937,8 +937,8 @@ def reorder_inputs(node_path: str, new_order: list[int]) -> dict[str, Any]:
     """
     Reorder inputs on a node (useful for merge nodes).
 
-    Stores existing connections, disconnects all, then reconnects in new order.
-    new_order specifies the new position for each input: [1, 0, 2] swaps first two inputs.
+    Each entry selects the old slot for that destination. Use a permutation of
+    0 through N-1; later slots are preserved. [1, 0] swaps the first two inputs.
 
     Args:
         node_path: Path to the node (e.g., "/obj/geo1/merge1")

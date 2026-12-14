@@ -121,7 +121,47 @@ def connect_nodes(
 
     observed, truncated = _downstream(dst_node)
     before = [_reported_errors(node) for node in observed.values()]
-    dst_node.setInput(dst_input_index, src_node, src_output_index)
+    try:
+        dst_node.setInput(dst_input_index, src_node, src_output_index)
+    except Exception as exc:
+        if not is_connection_error(exc):
+            raise
+        # Losing the RPC reply does not mean Houdini rejected the edit.
+        failure = _handle_connection_error(exc, "connect_nodes")
+        failure.update(
+            outcome="unknown",
+            retry_safe=False,
+            phase="wire_write",
+            destination_node=dst_path,
+            destination_input_index=dst_input_index,
+        )
+        return failure
+
+    # A successful setInput call alone does not establish which output was wired.
+    try:
+        wire = next(
+            (w for w in dst_node.inputConnections() if w.inputIndex() == dst_input_index), None
+        )
+        source = wire.inputNode() if wire is not None else None
+        if wire is None or (
+            source is not None
+            and (source.path() != src_node.path() or wire.outputIndex() != src_output_index)
+        ):
+            return {
+                "status": "partial",
+                "error": "wire_mismatch",
+                "destination_node": dst_path,
+                "destination_input_index": dst_input_index,
+                "retry_safe": False,
+                "message": "Requested wire was not observed. Inspect the destination before retrying.",
+            }
+        wire_unknown = source is None
+    except Exception as exc:
+        if is_connection_error(exc):
+            failure = _handle_connection_error(exc, "connect_nodes")
+            failure.update(outcome="unknown", retry_safe=False, phase="wire_verification")
+            return failure
+        wire_unknown = True
 
     result = {
         "status": "success",
@@ -133,12 +173,19 @@ def connect_nodes(
     }
     findings = []
     unknown = 0
+    pending = []
     for (path, node), old in zip(observed.items(), before, strict=True):
         try:
+            # Last-cook errors cannot verify an edit that has not cooked yet.
+            needs_cook = getattr(node, "needsToCook", None)
+            if needs_cook is not None and needs_cook():
+                pending.append(path)
+                continue
             current = _reported_errors(node)
         except Exception as exc:
             if not is_connection_error(exc):
-                raise
+                unknown += 1
+                continue
             failure = _handle_connection_error(exc, "connect_nodes")
             failure.update(outcome="unknown", retry_safe=False, phase="post_write_diagnostics")
             return failure
@@ -148,14 +195,18 @@ def connect_nodes(
         new = sorted(current - old)
         if new:
             findings.append({"node": path, "count": len(new), "errors": [e[:160] for e in new[:2]]})
-    if findings or unknown or truncated:
+    if findings or unknown or pending or truncated or wire_unknown:
         diagnostics: dict[str, Any] = {"state": "new_errors" if findings else "unknown"}
+        if wire_unknown:
+            diagnostics["wire"] = "unverified"
         if findings:
             diagnostics["findings"] = findings[:2]
         if unknown:
             diagnostics["unavailable"] = unknown
-        if truncated or len(findings) > 2:
-            diagnostics.update(truncated=True, checked=len(observed) - unknown)
+        if pending:
+            diagnostics["pending_cook"] = pending[:2]
+        if truncated or len(findings) > 2 or len(pending) > 2:
+            diagnostics.update(truncated=True, checked=len(observed) - unknown - len(pending))
         result["diagnostics"] = diagnostics
     return result
 
@@ -170,10 +221,14 @@ def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
     parents = {}
     edges = 0
     linear = True
+    discovery_limit = 4 * limit
     for node in nodes:
         try:
             children = node.outputs()
             if len(children) > 1:
+                if linear:
+                    # A late split still needs room for its immediate outputs.
+                    discovery_limit = min(4 * limit, max(2 * limit, len(nodes) + 2))
                 linear = False
                 junctions.add(node.path())
             if not children:
@@ -188,7 +243,7 @@ def _downstream(root: Any, limit: int = 8) -> tuple[dict[str, Any], bool]:
                     junctions.add(path)
                 if path in seen:
                     continue
-                if len(nodes) >= (4 if linear else 2) * limit:
+                if len(nodes) >= discovery_limit:
                     incomplete = True
                     continue
                 seen[path] = child
@@ -279,17 +334,56 @@ def disconnect_node_input(
     if inputs is None:
         inputs = []
 
-    if input_index >= len(inputs):
+    if input_index < 0 or input_index >= len(inputs):
         return {
             "status": "error",
             "message": f"Input index {input_index} out of range for node {node_path} (has {len(inputs)} inputs)",
         }
 
-    existing_input = inputs[input_index] if input_index < len(inputs) else None
+    existing_input = inputs[input_index]
     was_connected = existing_input is not None
 
-    # Disconnect the input
-    node.setInput(input_index, None)
+    # An unresolved indirect wire can appear as None in inputs(). Never remove
+    # it under the assumption that the slot is empty.
+    if not was_connected:
+        try:
+            if any(w.inputIndex() == input_index for w in node.inputConnections()):
+                return {
+                    "status": "error",
+                    "error": "unresolved_input",
+                    "message": "Inspect the indirect input before disconnecting it",
+                }
+        except Exception as exc:
+            if is_connection_error(exc):
+                raise
+            return {
+                "status": "error",
+                "error": "unverified_input",
+                "message": "Cannot confirm the input is empty",
+            }
+    else:
+        previous_path = existing_input.path()
+        try:
+            node.setInput(input_index, None)
+            remaining = any(w.inputIndex() == input_index for w in node.inputConnections())
+        except Exception as exc:
+            if is_connection_error(exc):
+                failure = _handle_connection_error(exc, "disconnect_node_input")
+            else:
+                failure = {"status": "error", "message": "Could not confirm disconnection"}
+            failure.update(
+                outcome="unknown", retry_safe=False, node_path=node_path, input_index=input_index
+            )
+            return failure
+        if remaining:
+            return {
+                "status": "partial",
+                "error": "wire_mismatch",
+                "node_path": node_path,
+                "input_index": input_index,
+                "retry_safe": False,
+                "message": "Input remains occupied. Inspect the wiring before retrying.",
+            }
 
     result: dict[str, Any] = {
         "status": "success",
@@ -300,9 +394,9 @@ def disconnect_node_input(
 
     if was_connected:
         result["message"] = (
-            f"Disconnected input {input_index} on {node_path} (was connected to {existing_input.path()})"
+            f"Disconnected input {input_index} on {node_path} (was connected to {previous_path})"
         )
-        result["previous_source"] = existing_input.path()
+        result["previous_source"] = previous_path
     else:
         result["message"] = f"Input {input_index} on {node_path} was already disconnected"
 
@@ -399,8 +493,7 @@ def reorder_inputs(
     """
     Reorder inputs on a node (useful for merge nodes).
 
-    Stores existing connections, disconnects all, then reconnects in new order.
-    new_order specifies the new position for each input: [1, 0, 2] swaps first two inputs.
+    Each entry selects the old slot for that destination. Later slots are preserved.
 
     Args:
         node_path: Path to the node
@@ -441,39 +534,38 @@ def reorder_inputs(
             "message": f"Invalid indices in new_order. Must be in range [0, {len(current_inputs) - 1}]",
         }
 
-    # Store connection information (input_node, output_index)
-    stored_connections: list[tuple[Any, int] | None] = []
-    for idx, input_node in enumerate(current_inputs):
-        if input_node is not None:
-            # Try to get output index from inputConnectors
-            try:
-                connectors = node.inputConnectors()
-                if idx < len(connectors):
-                    output_idx = connectors[idx][1] if len(connectors[idx]) > 1 else 0
-                else:
-                    output_idx = 0
-            except Exception:
-                output_idx = 0
-            stored_connections.append((input_node, int(output_idx)))
-        else:
-            stored_connections.append(None)
+    if any(type(i) is not int for i in new_order) or sorted(new_order) != list(
+        range(len(new_order))
+    ):
+        return {
+            "status": "error",
+            "message": "new_order must permute the first N slots without duplicates",
+        }
 
-    # Disconnect all inputs
-    for i in range(len(current_inputs)):
-        node.setInput(i, None)
+    # inputConnectors describes ports, not the source output of each wire.
+    wires = {wire.inputIndex(): wire for wire in node.inputConnections()}
+    stored_connections: list[tuple[Any, int] | None] = []
+    for idx, source in enumerate(current_inputs[: len(new_order)]):
+        wire = wires.get(idx)
+        if source is None and wire is None:
+            stored_connections.append(None)
+        elif source is None or wire is None or wire.inputNode() != source:
+            return {"status": "error", "message": f"Cannot safely resolve input {idx}"}
+        else:
+            stored_connections.append((source, wire.outputIndex()))
 
     # Reconnect in new order
     reconnection_info: list[dict[str, Any]] = []
     for new_idx, old_idx in enumerate(new_order):
-        if old_idx >= len(stored_connections):
-            continue
-
         stored_connection = stored_connections[old_idx]
         if stored_connection is None:
+            if stored_connections[new_idx] is not None:
+                node.setInput(new_idx, None)
             continue
 
         src_node, output_idx = stored_connection
-        node.setInput(new_idx, src_node, output_idx)
+        if stored_connection != stored_connections[new_idx]:
+            node.setInput(new_idx, src_node, output_idx)
         reconnection_info.append(
             {
                 "new_input_index": new_idx,
