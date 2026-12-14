@@ -215,7 +215,11 @@ Named undo groups cover `create_node`, `delete_node`, `set_parameter`,
 `connect_nodes`, `disconnect_node_input`, `reorder_inputs`, `set_node_flags`,
 `create_material`, `assign_material`, `layout_children`, `set_node_color`,
 `set_node_position` and `create_network_box`. Undo requires both a matching
-scene signature and the agent's group at the top of Houdini's undo stack.
+signature for the affected paths and the agent's group at the top of Houdini's undo stack.
+Standard edits inspect the named nodes, not their entire descendant networks. This
+does not detect unrecorded edits to unrelated nodes or descendants. If verification
+fails after a tool returns success, inspect the scene before retrying: the edit may
+already be present. New nodes use native placement, not a full network relayout.
 The signature ignores position and color. Never retry an uncertain write blindly.
 
 Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,

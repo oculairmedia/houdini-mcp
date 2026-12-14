@@ -93,6 +93,7 @@ def transaction_manager(host: str, port: int) -> TransactionManager:
                 hou,
                 lambda: str(revision(hou)),
                 capture_before=False,
+                scoped_revision=lambda paths: str(revision(hou, paths)),
                 checkpoint_dir=checkpoint_dir,
                 audit_path=audit_path,
             )
@@ -108,6 +109,7 @@ def _record_metadata(record: TransactionRecord) -> dict[str, Any]:
         "transaction_result": record.result,
         "scene_revision_before": record.before_revision,
         "scene_revision_after": record.after_revision,
+        "revision_scope": "affected_paths" if record.affected_paths else "scene",
         "transaction_duration_ms": record.duration_ms,
         "affected_paths": list(dict.fromkeys(record.affected_paths)),
         "external_side_effects": record.side_effects,
@@ -134,6 +136,8 @@ def transactional_tool(
             yield result
             if tool == "create_node" and result.get("node_path"):
                 transaction.record.affected_paths.append(result["node_path"])
+            if tool == "create_material" and result.get("material_path"):
+                transaction.record.affected_paths.append(result["material_path"])
         result["_transaction"] = _record_metadata(transaction.record)
 
 
@@ -157,6 +161,7 @@ def run_transactional(
     port: int,
     affected_paths: list[str] | None = None,
 ) -> dict[str, Any]:
+    applied = False
     try:
         with transactional_tool(
             tool, host=host, port=port, affected_paths=affected_paths
@@ -165,6 +170,7 @@ def run_transactional(
             if result.get("status") in {"error", "partial"}:
                 raise ToolResultError(result)
             container.update(result)
+            applied = True
         return container
     except ToolResultError as error:
         return {**error.result, "transaction_aborted": True}
@@ -182,7 +188,24 @@ def run_transactional(
     except TransactionConflict as error:
         return {"status": "conflict", "error": "transaction_conflict", "message": str(error)}
     except TransactionConnectionLoss as error:
+        if applied:
+            return {
+                **error.result,
+                "phase": "post_write_verification",
+                "retry_safe": False,
+                "message": "Tool returned success but transaction verification lost the connection. Inspect the scene before retrying.",
+            }
         return error.result
+    except Exception as error:
+        if not applied:
+            raise
+        return {
+            "status": "error",
+            "phase": "post_write_verification",
+            "retry_safe": False,
+            "outcome": "unknown_consistency",
+            "message": f"Tool returned success but verification failed: {error}",
+        }
 
 
 def undo_last_agent_action(host: str, port: int) -> dict[str, Any]:

@@ -1,19 +1,22 @@
 """Conflict signature shared by local and remote Houdini sessions."""
 
 
-def scene_revision(hou):
+def scene_revision(hou, paths=None):
     import hashlib
     import json
 
     rows = []
-    for path in ("/obj", "/mat", "/shop", "/stage", "/out"):
+    roots = ("/obj", "/mat", "/shop", "/stage", "/out") if paths is None else paths
+    for path in dict.fromkeys(roots):
         root = hou.node(path)
         if root is None:
+            rows.append((path, None))
             continue
         stack = [root]
         while stack:
             node = stack.pop()
-            stack.extend(node.children())
+            if paths is None:
+                stack.extend(node.children())
             parms = {}
             for parm in node.parms():
                 try:
