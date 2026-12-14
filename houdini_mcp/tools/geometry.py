@@ -4,6 +4,7 @@ This module provides tools for inspecting geometry data in Houdini,
 including point/primitive counts, attributes, groups, and sampling.
 """
 
+import inspect
 import json
 import logging
 from typing import Any
@@ -14,6 +15,20 @@ from ._common import (
 )
 
 logger = logging.getLogger("houdini_mcp.tools.geometry")
+
+
+def _snapshot_health(hou, path, snapshot):
+    """Run only packaged source remotely; pass the frozen HOM object by reference."""
+    from ..connection import get_connection
+    from ..geometry_health import inspect_geometry
+
+    if snapshot is None:
+        raise ValueError("Missing geometry snapshot")
+    conn = get_connection()
+    ns = conn.builtin.dict()
+    conn.builtin.exec(inspect.getsource(inspect_geometry), ns)
+    raw = ns["inspect_geometry"](hou, (path,), True, snapshot)
+    return json.loads(raw)["parts"][path]
 
 
 @handle_connection_errors("get_geometry_summary")
@@ -83,9 +98,9 @@ def get_geo_summary(
 import json
 
 node_path = {repr(node_path)}
-max_sample_points = {max_sample_points}
-include_attributes = {include_attributes}
-include_groups = {include_groups}
+max_sample_points = {int(max_sample_points)}
+include_attributes = {bool(include_attributes)}
+include_groups = {bool(include_groups)}
 
 result = {{"status": "success", "node_path": node_path}}
 
@@ -109,13 +124,23 @@ else:
     # Get geometry
     geo = None
     try:
-        geo = node.geometry()
+        geo = node.geometry().freeze()
     except:
         pass
 
     if geo is None:
         result = {{"status": "error", "message": f"Node {{node_path}} has no geometry"}}
     else:
+        try:
+            from houdini_mcp.tools.geometry import _snapshot_health
+            result["geometry_health"] = _snapshot_health(hou, node_path, geo)
+        except Exception:
+            result["geometry_health"] = {{
+                "status": "unknown",
+                "whole_node_reverse": "do_not_reverse",
+                "reason": "Health check unavailable",
+            }}
+
         # Counts - these are fast native calls
         result["point_count"] = geo.intrinsicValue("pointcount")
         result["primitive_count"] = geo.intrinsicValue("primitivecount")

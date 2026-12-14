@@ -4,7 +4,7 @@ import inspect
 import json
 
 
-def inspect_geometry(hou, paths, compact=False):
+def inspect_geometry(hou, paths, compact=False, snapshot=None):
     import json
     import math
     from collections import defaultdict
@@ -12,12 +12,11 @@ def inspect_geometry(hou, paths, compact=False):
     def measure(geo):
         positions = [p.position() for p in geo.points()]
         edges = defaultdict(list)
-        volumes = {}
+        faces = {}
         neighbors = defaultdict(set)
         used = set()
         bad = set()
         unsupported = 0
-        origin = geo.boundingBox().center()
         for prim in geo.prims():
             if not isinstance(prim, hou.Polygon) or not prim.isClosed():
                 unsupported += 1
@@ -27,13 +26,9 @@ def inspect_geometry(hou, paths, compact=False):
             used.update(ids)
             if len(set(ids)) < 3 or prim.intrinsicValue("measuredarea") <= 1e-12:
                 bad.add(i)
-            volumes[i] = 0.0
+            faces[i] = ids
             if not ids:
                 continue
-            a = positions[ids[0]] - origin
-            for j in range(1, len(ids) - 1):
-                b, c = (positions[k] - origin for k in ids[j : j + 2])
-                volumes[i] += a.dot(b.cross(c)) / 6
             for u, v in zip(ids, ids[1:] + ids[:1], strict=False):
                 key = min(u, v), max(u, v)
                 group = edges[key]
@@ -52,7 +47,7 @@ def inspect_geometry(hou, paths, compact=False):
             elif group[0][1] == group[1][1]:
                 stats[2] += 1
         shells = []
-        remaining = set(volumes)
+        remaining = set(faces)
         while remaining:
             stack = [remaining.pop()]
             component = []
@@ -66,10 +61,22 @@ def inspect_geometry(hou, paths, compact=False):
             boundary, nonmanifold, conflicts = [
                 sum(counts[i][k] for i in component) for k in range(3)
             ]
-            volume = math.fsum(volumes[i] for i in component)
+            # A distant shell or loose point must not shift the volume origin.
+            vertices = {idx for i in component for idx in faces[i]}
+            volume = scale = 0.0
+            if vertices:
+                origin = positions[min(vertices)]
+                local = {idx: positions[idx] - origin for idx in vertices}
+                scale = max(math.sqrt(v.dot(v)) for v in local.values())
+                volume = math.fsum(
+                    local[ids[0]].dot(local[ids[j]].cross(local[ids[j + 1]])) / 6
+                    for i in component
+                    for ids in (faces[i],)
+                    for j in range(1, len(ids) - 1)
+                )
             closed = not (boundary or nonmanifold)
             degenerate = len(bad.intersection(component))
-            known = closed and not conflicts and not degenerate and abs(volume) > 1e-12
+            known = closed and not conflicts and not degenerate and abs(volume) > 1e-12 * scale**3
             shells.append(
                 {
                     "first_prim": min(component),
@@ -127,10 +134,12 @@ def inspect_geometry(hou, paths, compact=False):
     }
     for path in paths:
         try:
-            node = hou.node(path)
-            geo = node.geometry()
-            if node.errors() or geo is None:
-                raise ValueError("Geometry unavailable or cook errors")
+            geo = snapshot
+            if geo is None:
+                node = hou.node(path)
+                geo = node.geometry()
+                if node.errors() or geo is None:
+                    raise ValueError("Geometry unavailable or cook errors")
             if compact and (
                 geo.intrinsicValue("primitivecount") > 10000
                 or geo.intrinsicValue("pointcount") > 100000
@@ -147,12 +156,10 @@ def inspect_geometry(hou, paths, compact=False):
                         state = "unknown"
                 else:
                     shell["orientation"] = "outward" if volume * ref > 0 else "inward"
-                if (
-                    shell["orientation"] == "inward"
-                    or shell["winding_conflicts"]
-                    or shell["nonmanifold_edges"]
-                    or shell["degenerate"]
-                ):
+                # Orientation is observable; cavity intent is not.
+                if shell["orientation"] == "inward" and state == "pass":
+                    state = "unknown"
+                if shell["winding_conflicts"] or shell["nonmanifold_edges"] or shell["degenerate"]:
                     state = "fail"
             part["status"] = state
             if state == "fail":

@@ -12,9 +12,13 @@ def draw(hou, path, seed, view, cull):
     node = hou.node(path)
     if node is None or not isinstance(node, hou.SopNode):
         raise ValueError("Expected a SOP path")
-    geo = node.geometry().freeze()
-    if node.errors() or geo.intrinsicValue("primitivecount") > 30000:
-        raise ValueError("Cook failed or exceeded 30000 primitives")
+    source = node.geometry()
+    if source is None or node.errors():
+        raise ValueError("Cook failed")
+    for kind, limit in (("point", 100000), ("vertex", 150000), ("primitive", 30000)):
+        if not 0 < source.intrinsicValue(kind + "count") <= limit:
+            raise ValueError(f"Expected {kind} count in 1-{limit}")
+    geo = source.freeze()
     if seed is not None:
         edges = {}
         links = {}
@@ -41,6 +45,8 @@ def draw(hou, path, seed, view, cull):
     hou.sopNodeTypeCategory().nodeVerb("divide").execute(tri, [geo])
     if not 0 < tri.intrinsicValue("primitivecount") <= 60000:
         raise ValueError("Expected 1-60000 triangles")
+    if tri.intrinsicValue("pointcount") > 100000 or tri.intrinsicValue("vertexcount") > 180000:
+        raise ValueError("Triangulated geometry exceeds point or vertex budget")
     direction = np.array(
         {"front": [0, 0, 1], "back": [0, 0, -1], "side": [1, 0, 0], "iso": [1, 0.55, 1]}[view],
         dtype=float,
@@ -63,6 +69,7 @@ def draw(hou, path, seed, view, cull):
     xyz[:, :2] = 256 + xyz[:, :2] * 238 / max(abs(xyz[used, :2]).max(), 1e-12)
     depth = np.full((512, 512), -np.inf)
     image = np.full((512, 512, 3), 22, dtype=np.uint8)
+    remaining_pixels = 16_000_000
     for p in tri.prims():
         if not isinstance(p, hou.Polygon) or not p.isClosed() or len(p.points()) != 3:
             raise ValueError("Only triangulatable polygon surfaces are supported")
@@ -77,6 +84,10 @@ def draw(hou, path, seed, view, cull):
             continue
         x, y = pts[:, :2].min(0).astype(int)
         X, Y = pts[:, :2].max(0).astype(int) + 1
+        # Charge the full working rectangle, including occluded and overlapping faces.
+        remaining_pixels -= (X - x) * (Y - y)
+        if remaining_pixels < 0:
+            raise ValueError("Exceeded raster pixel budget")
         yy, xx = np.ogrid[y:Y, x:X]
         s = ((xx - a[0]) * v[1] - (yy - a[1]) * v[0]) / det
         t = ((yy - a[1]) * u[0] - (xx - a[0]) * u[1]) / det

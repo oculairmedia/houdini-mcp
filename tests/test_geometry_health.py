@@ -15,9 +15,8 @@ async def test_summary_keeps_reverse_warning(monkeypatch):
     monkeypatch.setattr(
         application.tools,
         "get_geo_summary",
-        lambda *_a, **_kw: {"status": "success", "node_path": path},
+        lambda *_a, **_kw: {"status": "success", "node_path": path, "geometry_health": warning},
     )
-    monkeypatch.setattr(geometry_health, "validate", lambda *_a, **_kw: {"parts": {path: warning}})
 
     async def summarize(_raw):
         return {"status": "success", "message": "x" * 50000}

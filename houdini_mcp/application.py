@@ -155,18 +155,7 @@ async def get_geo_summary(
         ):
             check.update(state="pass" if extent >= minimum else "fail", actual=extent)
         verdict[key] = check
-    health = None
-    if result.get("status") == "success" and result.get("node_path") == node_path:
-        from .geometry_health import validate
-
-        try:
-            health = validate([node_path], host, port, compact=True)["parts"][node_path]
-        except Exception:
-            health = {
-                "status": "unknown",
-                "whole_node_reverse": "do_not_reverse",
-                "reason": "Health check unavailable",
-            }
+    health = result.get("geometry_health")
     if summarize or tools.should_summarize(result):
         result = await tools.summarize_geometry(result)
     if health is not None:
