@@ -267,6 +267,7 @@ class Ledger:
                 "scene_id": self.scene_id,
                 "accepting": self.accepting,
                 "active_job": self.active,
+                "event_cursor": self.sequence,
                 "queued": len(self.queue),
                 "ui_last_tick_age_s": round(time.time() - self.last_tick, 3),
                 "operations": self.registry.effects() if self.registry else OPERATIONS,
@@ -276,6 +277,8 @@ class Ledger:
         with self.lock:
             return {
                 "cursor": self.sequence,
+                "session_id": self.session_id,
+                "scene_id": self.scene_id,
                 "gap": bool(self.events and cursor < self.events[0]["cursor"] - 1),
                 "events": [copy.deepcopy(e) for e in self.events if e["cursor"] > cursor],
             }

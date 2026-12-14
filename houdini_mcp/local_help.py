@@ -1,6 +1,7 @@
 """Offline search of the installed Houdini help archives."""
 
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
@@ -11,6 +12,35 @@ from pathlib import Path
 
 INDEX = Path.home() / ".cache" / "houdini-mcp" / "help.sqlite"
 ARCHIVES = ("nodes", "hom", "vex")
+
+
+def _fingerprint(version: str, path: str, body: str) -> str:
+    return hashlib.sha256(
+        json.dumps([version, path, body], ensure_ascii=False).encode()
+    ).hexdigest()[:32]
+
+
+def read_handle(handle: str, offset: int, *, index: Path | None = None) -> dict:
+    """Resolve a content-bound page without interpreting caller paths as filenames."""
+    match = re.fullmatch(r"([1-9][0-9]{0,17})-([0-9a-f]{32})", handle)
+    if not match or offset < 0:
+        raise ValueError("Invalid documentation reference")
+    with closing(sqlite3.connect((index or INDEX).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute(
+            "SELECT version,path,body FROM installation, docs WHERE docs.rowid=?", (int(match[1]),)
+        ).fetchone()
+    if not row or _fingerprint(*row) != match[2]:
+        raise ValueError("Stale documentation reference; repeat the lookup")
+    version, path, text = row
+    if offset > len(text):
+        raise ValueError("Offset beyond document")
+    end = offset + 1500
+    return {
+        "version": version,
+        "path": path,
+        "text": text[offset:end],
+        "next_uri": f"houdini://docs/page/{handle}/{end}" if end < len(text) else None,
+    }
 
 
 def build(folder: Path, version: str, index: Path = INDEX) -> int:
@@ -53,14 +83,15 @@ def search(query: str, offset: int = 0, *, index: Path = INDEX) -> dict:
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         version = db.execute("SELECT version FROM installation").fetchone()[0]
         page = db.execute(
-            "SELECT path,body FROM docs WHERE path=? COLLATE NOCASE", (query,)
+            "SELECT path,body,rowid FROM docs WHERE path=? COLLATE NOCASE", (query,)
         ).fetchone()
         if page:
-            path, text = page
+            path, text, rowid = page
             end = offset + 3000
             return {
                 "version": version,
                 "path": path,
+                "uri": f"houdini://docs/page/{rowid}-{_fingerprint(version, path, text)}/0",
                 "text": text[offset:end],
                 "next_offset": end if end < len(text) else None,
             }

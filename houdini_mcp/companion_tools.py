@@ -18,6 +18,13 @@ def client():
 
 
 def register(mcp):
+    from .subscriptions import SCENE_URI, scene_snapshot
+
+    @mcp.resource(SCENE_URI, mime_type="application/json")
+    def scene_changes() -> dict:
+        """Current scene and event cursor; refetch after notification or reconnect."""
+        return scene_snapshot()
+
     @mcp.tool
     def companion_schema() -> dict:
         """Discover operation parameter contracts before submitting tracked work."""
