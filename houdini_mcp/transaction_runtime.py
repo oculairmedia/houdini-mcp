@@ -103,6 +103,16 @@ def transaction_manager(host: str, port: int) -> TransactionManager:
         return _manager
 
 
+def _attach_receipt(result: dict[str, Any], record: TransactionRecord) -> None:
+    result["_transaction"] = _record_metadata(record)
+    if record.result == "no_undo_entry":
+        result.update(
+            retry_safe=False,
+            undo_available=False,
+            undo_warning="Edit may have applied without an undo entry. Inspect the scene before retrying.",
+        )
+
+
 def _record_metadata(record: TransactionRecord) -> dict[str, Any]:
     return {
         "transaction_id": record.transaction_id,
@@ -141,7 +151,7 @@ def transactional_tool(
                 transaction.record.affected_paths.append(result["node_path"])
             if tool == "create_material" and result.get("material_path"):
                 transaction.record.affected_paths.append(result["material_path"])
-        result["_transaction"] = _record_metadata(transaction.record)
+        _attach_receipt(result, transaction.record)
 
 
 @contextmanager
@@ -167,7 +177,7 @@ def bulk_execution(host: str, port: int, hou: Any, receipt: dict[str, Any]) -> I
             receipt.update(retry_safe=False, outcome=tx.record.result)
             raise
         finally:
-            receipt["_transaction"] = _record_metadata(tx.record)
+            _attach_receipt(receipt, tx.record)
 
 
 class TransactionConnectionLoss(RuntimeError):

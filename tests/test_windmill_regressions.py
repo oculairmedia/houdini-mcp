@@ -19,6 +19,35 @@ def test_rejected_parameter_skips_rollback(mock_connection, tmp_path, monkeypatc
     assert mock_connection.undos.performed_undos == 0
 
 
+@pytest.mark.parametrize("message", ["ok", "x" * 5000])
+def test_capped_undo_receipt(message):
+    from houdini_mcp.core.responses import apply_response_cap
+
+    safety = {
+        "retry_safe": False,
+        "undo_available": False,
+        "undo_warning": "Inspect the scene before retrying.",
+        "outcome": "no_undo_entry",
+    }
+    data = dict(status="success", stdout="x" * 5000, message=message, **safety)
+    capped = apply_response_cap(data, 1024)
+    assert capped["_truncated"]
+    assert safety.items() <= capped.items()
+
+
+def test_untracked_bulk_edit_blocks_older_undo(mock_connection, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    assert server.execute_code("hou.node('/obj').createNode('geo','first')")["status"] == "success"
+    previous = list(mock_connection.undos.undoLabels())
+    assert previous
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda: previous)
+    result = server.execute_code("hou.node('/obj').createNode('geo','second')")
+    assert result["retry_safe"] is False and result["undo_available"] is False
+    assert result["undo_warning"]
+    assert server.undo_last_agent_action()["status"] == "conflict"
+    assert mock_connection.undos.performed_undos == 0
+
+
 def test_bulk_edit_uses_named_undo_and_audit(mock_connection, tmp_path, monkeypatch):
     audit = tmp_path / "audit"
     monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(audit))

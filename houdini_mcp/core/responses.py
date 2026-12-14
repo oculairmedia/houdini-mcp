@@ -263,6 +263,10 @@ def apply_response_cap(
 
     # Preserve essential metadata fields (small, informative)
     essential_fields = [
+        "retry_safe",
+        "undo_available",
+        "outcome",
+        "undo_warning",
         "geometry_checks",
         "node_path",
         "root_path",

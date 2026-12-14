@@ -172,10 +172,15 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 return False
             self.record.result = "committed"
             if self.record.undo_label:
-                labels = self.manager.hou.undos.undoLabels()
-                if not labels or labels[0] != self.record.undo_label:
-                    # Empty groups need not create a Houdini undo entry. Do not
-                    # shadow the last real edit or assume the scene is unchanged.
+                try:
+                    labels = self.manager.hou.undos.undoLabels()
+                    verified = bool(labels) and labels[0] == self.record.undo_label
+                except Exception:
+                    self.record.result = "unknown_consistency"
+                    self.manager._finish(self.record)
+                    raise
+                if not verified:
+                    # An empty group and an untracked edit can look identical.
                     self.record.result = "no_undo_entry"
             self.manager._finish(self.record)
             return False
@@ -266,10 +271,17 @@ class TransactionManager:
             if self.active is not None:
                 raise TransactionConflict("Cannot undo while a transaction is active")
             committed = next(
-                (record for record in reversed(self.history) if record.result == "committed"), None
+                (
+                    record
+                    for record in reversed(self.history)
+                    if record.result in ("committed", "no_undo_entry", "unknown_consistency")
+                ),
+                None,
             )
             if committed is None:
                 raise TransactionConflict("No committed agent transaction to undo")
+            if committed.result != "committed":
+                raise TransactionConflict("Cannot undo across an unverified transaction")
             if committed.policy != TransactionPolicy.UNDOABLE:
                 raise TransactionConflict("Latest transaction is not Houdini-undoable")
             labels = getattr(self.hou.undos, "undoLabels", lambda: [])()
