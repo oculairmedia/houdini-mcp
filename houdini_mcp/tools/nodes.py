@@ -89,6 +89,9 @@ def create_node(
         return {"status": "error", "message": f"Parent node not found: {parent_path}"}
 
     node = parent.createNode(node_type, name) if name else parent.createNode(node_type)
+    # Move only this node, never rearrange the artist's existing network.
+    if hasattr(node, "moveToGoodPosition"):
+        node.moveToGoodPosition(move_inputs=False, move_outputs=False)
 
     return {
         "status": "success",

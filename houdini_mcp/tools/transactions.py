@@ -174,7 +174,6 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                     # Empty groups need not create a Houdini undo entry. Do not
                     # shadow the last real edit or assume the scene is unchanged.
                     self.record.result = "no_undo_entry"
-            self.record.after_revision = self.manager.revision()
             self.manager._finish(self.record)
             return False
 
@@ -189,10 +188,12 @@ class TransactionManager:
         audit_path: Path,
         checkpoint_retention: int = 3,
         capture_before: bool = True,
+        scoped_revision: Callable[[tuple[str, ...]], str] | None = None,
     ) -> None:
         self.hou = hou
         self.revision = revision
         self.capture_before = capture_before
+        self.scoped_revision = scoped_revision
         self.checkpoint_dir = checkpoint_dir
         self.audit_path = audit_path
         self.checkpoint_retention = max(1, checkpoint_retention)
@@ -268,20 +269,36 @@ class TransactionManager:
                 raise TransactionConflict("No committed agent transaction to undo")
             if committed.policy != TransactionPolicy.UNDOABLE:
                 raise TransactionConflict("Latest transaction is not Houdini-undoable")
-            if self.revision() != committed.after_revision:
-                raise TransactionConflict("Scene changed after the agent transaction")
             labels = getattr(self.hou.undos, "undoLabels", lambda: [])()
             if not labels or labels[0] != committed.undo_label:
                 raise TransactionConflict("Agent transaction is not the next undo operation")
+            if (
+                not committed.after_revision
+                or self._signature(committed) != committed.after_revision
+            ):
+                raise TransactionConflict("Scene changed after the agent transaction")
+            if tuple(self.hou.undos.undoLabels())[:1] != (committed.undo_label,):
+                raise TransactionConflict("Undo stack changed during verification")
             self.hou.undos.performUndo()
             committed.result = "undone"
             self._append_audit(committed)
             return committed
 
+    def _signature(self, record: TransactionRecord) -> str:
+        if self.scoped_revision is not None and record.affected_paths:
+            return self.scoped_revision(tuple(dict.fromkeys(record.affected_paths)))
+        return self.revision()
+
     def _finish(self, record: TransactionRecord) -> None:
+        if record.result == "committed":
+            try:
+                record.after_revision = self._signature(record)
+            except Exception:
+                record.result = "unknown_consistency"
+                self.history.append(record)
+                self._append_audit(record)
+                raise
         record.duration_ms = max(0, int((time.monotonic() - record.started_at) * 1000))
-        if not record.after_revision:
-            record.after_revision = self.revision()
         self.history.append(record)
         self._append_audit(record)
 
