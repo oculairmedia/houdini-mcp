@@ -201,7 +201,32 @@ MCP defaults to a 350-character page preview and 2048-byte JSON budget. Use
 Results contain raw SideFX
 help markup, not rendered pages. Check the indexed version against the session.
 
+## Optional companion
+
+The core needs no plugin. For optional job tracking, install `pip install '.[companion]'`
+and opt in with `HOUDINI_COMPANION_TOOLS=1` before starting MCP. The companion
+does not autostart unless `HOUDINI_COMPANION_AUTOSTART=1` is explicitly set in Houdini.
+The CLI and companion can execute unsandboxed Python with the artist's privileges;
+MCP policy checks are not a CLI security boundary. See [workflow](docs/companion-workflow.md).
+
+## Transaction coverage
+
+Named undo groups cover `create_node`, `delete_node`, `set_parameter`,
+`connect_nodes`, `disconnect_node_input`, `reorder_inputs`, `set_node_flags`,
+`create_material`, `assign_material`, `layout_children`, `set_node_color`,
+`set_node_position` and `create_network_box`. Undo requires both a matching
+scene signature and the agent's group at the top of Houdini's undo stack.
+The signature ignores position and color. Never retry an uncertain write blindly.
+
+Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,
+`create_render_node`, `set_render_settings`, `render_quad_view`, `render_viewport`,
+`capture_multiple_panes` and `capture_pane_screenshot`. Do not assume these
+operations or their filesystem effects can be undone through this API.
+
 ## Configuration
+
+See the [offline doctor](docs/doctor.md), [contributor quickstart](docs/contributor-quickstart.md)
+and [nightly property test replay guide](docs/property-testing.md).
 
 Environment variables:
 
@@ -209,6 +234,11 @@ Environment variables:
 |----------|---------|-------------|
 | `HOUDINI_HOST` | `localhost` | Houdini machine IP/hostname |
 | `HOUDINI_PORT` | `18811` | hrpyc server port |
+| `HOUDINI_BACKEND` | `legacy` | Full companion replacement is rejected until all routes are implemented |
+| `HOUDINI_COMPANION_TOOLS` | `0` | Set to `1` to register separate companion tools |
+| `HOUDINI_COMPANION_PID` | unset | Select the companion process explicitly |
+| `HOUDINI_MCP_CHECKPOINT_DIR` | system temp / houdini-mcp-checkpoints | Checkpoint folder |
+| `HOUDINI_MCP_TRANSACTION_AUDIT` | system temp / houdini-mcp-transactions.jsonl | Transaction audit file |
 | `MCP_PORT` | `3055` | MCP server HTTP port |
 | `MCP_TRANSPORT` | `http` | Transport type (http, stdio, sse) |
 | `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |

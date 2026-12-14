@@ -402,7 +402,11 @@ class TestExecuteCode:
         """Test handling of connection errors."""
         from houdini_mcp.tools import execute_code
 
-        with patch("houdini_mcp.connection.rpyc") as mock_rpyc:
+        # Exercise connection failure and retries without real backoff waits.
+        with (
+            patch("houdini_mcp.connection.rpyc") as mock_rpyc,
+            patch("houdini_mcp.connection.time.sleep"),
+        ):
             mock_rpyc.classic.connect.side_effect = ConnectionError("Connection refused")
             result = execute_code("print('test')", host="localhost", port=18811)
 

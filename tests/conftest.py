@@ -176,6 +176,7 @@ class MockHouNode:
 
         mock_parm = MagicMock()
         mock_parm.name.return_value = name
+        mock_parm.rawValue.side_effect = lambda: str(self._params[name])
         mock_parm.eval.return_value = self._params[name]
 
         def _setter(v: Any, n: str = name) -> None:

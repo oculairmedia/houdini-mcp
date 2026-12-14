@@ -1,0 +1,46 @@
+name: Nightly Properties
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  properties:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Run seeded properties
+        env:
+          PROPERTY_SEED: ${{ github.run_number }}${{ matrix.lane }}
+        shell: bash
+        run: |
+          # Do not publish generated examples, tracebacks, or environment values.
+          set +e
+          timeout 600 python -m pytest tests/test_ws_client.py tests/test_execute_code_safety.py tests/test_help_properties.py tests/test_transport_properties.py --no-cov -q --hypothesis-seed="$PROPERTY_SEED" > /tmp/property-output.log 2>&1
+          result=$?
+          mkdir -p property-evidence
+          printf 'commit=%s\npython=3.11\nseed=%s\nexit_code=%s\n' "$GITHUB_SHA" "$PROPERTY_SEED" "$result" > property-evidence/replay.txt
+          printf 'Seed %s exited with status %s. See replay artifact.\n' "$PROPERTY_SEED" "$result"
+          exit "$result"
+      - name: Upload sanitized failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: property-replay-${{ github.run_number }}${{ matrix.lane }}
+          path: property-evidence/replay.txt
+          if-no-files-found: ignore
+          retention-days: 7
