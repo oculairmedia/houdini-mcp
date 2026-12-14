@@ -34,9 +34,15 @@ def scene_revision(hou):
                         wire.outputIndex(),
                     )
                 )
+            # Leaf SOPs expose networkBoxes() but raise OperationFailed on access.
+            network = getattr(node, "isNetwork", None)
             boxes = [
                 (box.name(), box.comment(), sorted(item.path() for item in box.nodes()))
-                for box in getattr(node, "networkBoxes", lambda: ())()
+                for box in (
+                    getattr(node, "networkBoxes", lambda: ())()
+                    if network is None or network()
+                    else ()
+                )
             ]
             rows.append(
                 (node.path(), node.type().name(), parms, sorted(inputs), flags, sorted(boxes))

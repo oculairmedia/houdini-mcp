@@ -128,7 +128,7 @@ markers = [
 
 # Coverage configuration
 [tool.coverage.run]
-source = ["houdini_mcp"]
+source = ["houdini_mcp", "houdini_companion"]
 branch = true
 omit = [
     "*/tests/*",

@@ -40,6 +40,18 @@ def test_revision_tracks_source_output_and_network_boxes(mock_connection):
     assert rewired != scene_revision(mock_connection)
 
 
+def test_leaf_sop_does_not_enumerate_network_boxes(mock_connection):
+    from unittest.mock import Mock
+
+    from houdini_mcp.adapters.revision import scene_revision
+
+    leaf = mock_connection.node("/obj").createNode("geo", "fixture").createNode("null", "leaf")
+    leaf.isNetwork = lambda: False
+    leaf.networkBoxes = Mock(side_effect=RuntimeError("not a network"))
+    assert scene_revision(mock_connection)
+    leaf.networkBoxes.assert_not_called()
+
+
 def test_layout_does_not_change_revision(mock_connection):
     from houdini_mcp.adapters.revision import scene_revision
 
