@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Houdini MCP!
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - SideFX Houdini (for integration testing)
 - Git
 

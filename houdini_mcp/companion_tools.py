@@ -18,22 +18,22 @@ def client():
 
 
 def register(mcp):
-    @mcp.tool()
+    @mcp.tool
     def companion_schema() -> dict:
         """Discover operation parameter contracts before submitting tracked work."""
         return client().call("schema")
 
-    @mcp.tool()
+    @mcp.tool
     def companion_status() -> dict:
         """Discover the live companion, supported operations, UI heartbeat and active job."""
         return client().call("health")
 
-    @mcp.tool()
+    @mcp.tool
     def companion_inspect(path: str | None = None, geometry: bool = False) -> dict:
         """Inspect a node or current selection. Keep the observation token for guarded edits."""
         return client().run("inspect", {"path": path, "geometry": geometry})
 
-    @mcp.tool()
+    @mcp.tool
     def companion_submit(
         operation: str, params: dict, request_id: str, wait_seconds: float = 0
     ) -> dict:
@@ -48,25 +48,25 @@ def register(mcp):
         """
         return client().run(operation, params, min(max(wait_seconds, 0), 30), request_id)
 
-    @mcp.tool()
+    @mcp.tool
     def companion_job(job_id: str, wait_seconds: float = 0) -> dict:
         """Recover a job after reconnecting; optionally wait up to 30 seconds."""
         return client().wait(job_id, min(max(wait_seconds, 0), 30))
 
-    @mcp.tool()
+    @mcp.tool
     def companion_cancel(job_id: str) -> dict:
         """Cancel queued work or request a stop between phases; cannot kill a running cook."""
         return client().call("cancel", job_id=job_id)
 
-    @mcp.tool()
+    @mcp.tool
     def companion_events(cursor: int = 0) -> dict:
         """Read bounded job/scene events. A gap means old events expired; refresh job state."""
         return client().call("events", cursor=cursor)
 
-    @mcp.tool()
+    @mcp.tool
     def companion_feedback(job_id: str) -> list:
         """Return the completed job report and rendered PNGs as native MCP images."""
-        from mcp.types import ImageContent, TextContent
+        from mcp_types import ImageContent, TextContent
 
         connection = client()
         job = connection.call("job", job_id=job_id)
@@ -78,7 +78,7 @@ def register(mcp):
             data = connection.artifact(job_id, entry["name"])
             content.append(
                 ImageContent(
-                    type="image", data=base64.b64encode(data).decode(), mimeType="image/png"
+                    type="image", data=base64.b64encode(data).decode(), mime_type="image/png"
                 )
             )
         return content

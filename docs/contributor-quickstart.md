@@ -1,6 +1,6 @@
 # Contributor quickstart
 
-This Linux walkthrough starts with offline help, not a running Houdini session. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full contribution and review process. Python 3.10+ and Git are prerequisites; Houdini is needed only for live integration. From the repository root, with development dependencies already available:
+This Linux walkthrough starts with offline help, not a running Houdini session. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the full contribution and review process. Python 3.11+ and Git are prerequisites; Houdini is needed only for live integration. From the repository root, with development dependencies already available:
 
 ```bash
 python3 -m pytest tests/test_local_help.py -q -p no:cacheprovider

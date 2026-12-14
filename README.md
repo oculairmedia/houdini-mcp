@@ -234,13 +234,14 @@ Environment variables:
 |----------|---------|-------------|
 | `HOUDINI_HOST` | `localhost` | Houdini machine IP/hostname |
 | `HOUDINI_PORT` | `18811` | hrpyc server port |
-| `HOUDINI_BACKEND` | `legacy` | Full companion replacement is rejected until all routes are implemented |
+| `HOUDINI_BACKEND` | `direct` | Full companion replacement is rejected until all routes are implemented |
 | `HOUDINI_COMPANION_TOOLS` | `0` | Set to `1` to register separate companion tools |
 | `HOUDINI_COMPANION_PID` | unset | Select the companion process explicitly |
 | `HOUDINI_MCP_CHECKPOINT_DIR` | system temp / houdini-mcp-checkpoints | Checkpoint folder |
 | `HOUDINI_MCP_TRANSACTION_AUDIT` | system temp / houdini-mcp-transactions.jsonl | Transaction audit file |
 | `MCP_PORT` | `3055` | MCP server HTTP port |
-| `MCP_TRANSPORT` | `http` | Transport type (http, stdio, sse) |
+| `MCP_TRANSPORT` | `http` | Streamable HTTP or stdio; SSE transport is removed |
+| `MCP_TOOL_PROFILE` | `search` | Compact BM25 discovery or `full` for direct tools |
 | `MCP_HOST` | unset (`127.0.0.1`) | Bind address for the HTTP server; Docker/Compose use `0.0.0.0` |
 | `MCP_ALLOWED_HOSTS` | empty | Comma-separated extra Host/Origin names to accept (loopback and a non-wildcard `MCP_HOST` are always allowed) |
 | `LOG_LEVEL` | `INFO` | Logging level |
@@ -256,7 +257,15 @@ Docker Compose forwards only the variables listed in compose.yaml; to enable HOU
 
 The Houdini plugin's `HOUDINI_RPC_*` settings are documented in [docs/remote-listener.md](docs/remote-listener.md).
 
-## Tool Categories (43 Tools)
+## Tool discovery
+
+Python 3.11+ is required with FastMCP 4.2.9 and MCP SDK 2.3.0. The default profile exposes
+`search_tools`, `call_tool` and `search_houdini_docs`. Search returns up to
+three Markdown matches. Call a match with `call_tool(name, arguments)`.
+Discovery is not an access control: keep `full` for clients that must approve
+each named tool separately. Read `houdini://docs/index` for offline help status.
+
+## Tool Categories
 
 The server is organized into 15 modular tool categories in `houdini_mcp/tools/`:
 

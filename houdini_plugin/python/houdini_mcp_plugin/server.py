@@ -32,7 +32,7 @@ def _create_mcp_server():
     # Register tools that use the local connection
     # These are simplified versions that don't need host/port parameters
 
-    @mcp.tool()
+    @mcp.tool
     def get_scene_info() -> dict[str, Any]:
         """Get current Houdini scene information."""
         hou = conn.hou
@@ -56,7 +56,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def create_node(
         node_type: str, parent_path: str = "/obj", name: str | None = None
     ) -> dict[str, Any]:
@@ -77,7 +77,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def get_node_info(node_path: str, include_params: bool = True) -> dict[str, Any]:
         """Get detailed information about a node."""
         hou = conn.hou
@@ -110,7 +110,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def set_parameter(node_path: str, param_name: str, value: Any) -> dict[str, Any]:
         """Set a parameter value on a node."""
         hou = conn.hou
@@ -143,7 +143,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def delete_node(node_path: str) -> dict[str, Any]:
         """Delete a node from the scene."""
         hou = conn.hou
@@ -162,7 +162,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def execute_code(code: str, capture_diff: bool = False) -> dict[str, Any]:
         """Execute Python code in Houdini."""
         hou = conn.hou
@@ -195,7 +195,7 @@ def _create_mcp_server():
                 "stderr": stderr_capture.getvalue(),
             }
 
-    @mcp.tool()
+    @mcp.tool
     def list_children(node_path: str, recursive: bool = False) -> dict[str, Any]:
         """List child nodes."""
         hou = conn.hou
@@ -230,7 +230,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def save_scene(file_path: str | None = None) -> dict[str, Any]:
         """Save the current Houdini scene."""
         hou = conn.hou
@@ -247,7 +247,7 @@ def _create_mcp_server():
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
-    @mcp.tool()
+    @mcp.tool
     def check_connection() -> dict[str, Any]:
         """Check connection status."""
         return conn.get_info()

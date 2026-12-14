@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "MCP server for SideFX Houdini integration via rpyc"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["houdini", "mcp", "model-context-protocol", "3d", "vfx", "procedural"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -16,14 +16,15 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Multimedia :: Graphics :: 3D Modeling",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "fastmcp>=2.10.0",
+    "fastmcp==4.2.9",
+    "mcp==2.3.0",
     # rpyc MUST be 5.x - version 6.x has protocol incompatibility with Houdini's hrpyc
     "rpyc>=5.0.0,<6.0.0",
     "python-dotenv>=1.0.0",
@@ -67,7 +68,7 @@ include = ["houdini_mcp*", "houdini_companion*"]
 
 # Ruff configuration (replaces black, isort, flake8)
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 100
 exclude = [
     ".git",
@@ -154,7 +155,7 @@ show_missing = true
 
 # Mypy configuration
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
