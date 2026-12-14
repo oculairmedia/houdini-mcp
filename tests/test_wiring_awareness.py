@@ -282,6 +282,85 @@ def test_reorder_keeps_output_indexes_and_untouched_tail(mock_connection):
     assert dst.setInput.call_count == 2
 
 
+@pytest.mark.parametrize("fault,slot", [("ignored", 0), ("wrong_output", 1), ("tail", 2)])
+def test_reorder_reports_first_mismatch(mock_connection, fault, slot):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    src = MockHouNode()
+    for i in range(3):
+        dst.setInput(i, src, i + 1)
+    original = dst.setInput
+
+    def faulty(i, node, output):
+        if fault == "ignored" and i == 0:
+            return
+        original(i, node, 0 if fault == "wrong_output" and i == 1 else output)
+        if fault == "tail":
+            original(2, None)
+
+    dst.setInput = Mock(side_effect=faulty)
+    result = reorder_inputs(dst.path(), [1, 0])
+    assert result["status"] == "partial" and result["input_index"] == slot
+    assert result["retry_safe"] is False
+    assert dst.setInput.call_count == 2
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_reorder_interrupted_second_write_is_not_replayed(mock_connection, monkeypatch, applied):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    sources = [MockHouNode(path=f"/obj/source{i}") for i in range(3)]
+    for i, src in enumerate(sources):
+        dst.setInput(i, src)
+    original = dst.setInput
+
+    def write(slot, *args):
+        if slot != 1 or applied:
+            original(slot, *args)
+        if slot == 1:
+            raise TimeoutError("lost reply")
+
+    dst.setInput = Mock(side_effect=write)
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = reorder_inputs(dst.path(), [1, 2, 0])
+    assert result["phase"] == "reorder_write" and result["input_index"] == 1
+    assert result["outcome"] == "unknown" and result["retry_safe"] is False
+    assert dst.inputs()[1] is sources[2 if applied else 1]
+    assert [call.args[0] for call in dst.setInput.call_args_list] == [0, 1]
+    disconnect.assert_called_once()
+
+
+def test_reorder_reads_each_wire_once_per_snapshot(mock_connection):
+    from houdini_mcp.tools import reorder_inputs
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    for slot in range(8):
+        dst.setInput(slot, MockHouNode(path=f"/obj/src{slot}"), slot)
+    read = dst.inputConnections
+    snapshots = []
+
+    def snapshot():
+        wires = [Mock(wraps=w) for w in read()]
+        snapshots.append(wires)
+        return wires
+
+    dst.inputConnections = snapshot
+    result = reorder_inputs(dst.path(), list(reversed(range(8))))
+    assert result["status"] == "success"
+    assert len(snapshots) == 2
+    for wires in snapshots:
+        assert len(wires) == 8
+        for wire in wires:
+            wire.inputNode.assert_called_once()
+            wire.outputIndex.assert_called_once()
+
+
 def test_flagged_outputs_win_over_other_branches():
     from houdini_mcp.tools.wiring import _downstream
 
