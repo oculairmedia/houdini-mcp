@@ -440,29 +440,48 @@ def set_node_flags(
     flags_set: dict[str, bool] = {}
     flags_unavailable: list[str] = []
 
-    # Set display flag
-    if display is not None:
-        if hasattr(node, "setDisplayFlag"):
-            node.setDisplayFlag(display)
-            flags_set["display"] = display
+    # Resolve every requested setter before changing any linked flags.
+    writes = []
+    for flag, value, method in (
+        ("display", display, "setDisplayFlag"),
+        ("render", render, "setRenderFlag"),
+        ("bypass", bypass, "bypass"),
+    ):
+        if value is None:
+            continue
+        setter = getattr(node, method, None)
+        if flag == "bypass" and not callable(setter):
+            setter = getattr(node, "setBypass", None)
+        if callable(setter):
+            writes.append((flag, value, setter))
         else:
-            flags_unavailable.append("display")
-
-    # Set render flag
-    if render is not None:
-        if hasattr(node, "setRenderFlag"):
-            node.setRenderFlag(render)
-            flags_set["render"] = render
-        else:
-            flags_unavailable.append("render")
-
-    # Set bypass flag
-    if bypass is not None:
-        if hasattr(node, "setBypass"):
-            node.setBypass(bypass)
-            flags_set["bypass"] = bypass
-        else:
-            flags_unavailable.append("bypass")
+            flags_unavailable.append(flag)
+    if flags_unavailable:
+        return {
+            "status": "error",
+            "error": "flag_unavailable",
+            "outcome": "not_applied",
+            "node_path": node_path,
+            "flags_set": {},
+            "flags_unavailable": flags_unavailable,
+            "message": f"No flags changed; unsupported: {', '.join(flags_unavailable)}",
+        }
+    for flag, value, setter in writes:
+        try:
+            setter(value)
+        except Exception as exc:
+            if not is_connection_error(exc):
+                raise
+            failure = _handle_connection_error(exc, "set_node_flags")
+            failure.update(
+                phase="flag_write",
+                flag=flag,
+                node_path=node_path,
+                outcome="unknown",
+                retry_safe=False,
+            )
+            return failure
+        flags_set[flag] = value
 
     result: dict[str, Any] = {
         "status": "success",
@@ -470,11 +489,30 @@ def set_node_flags(
         "flags_set": flags_set,
     }
 
-    if flags_unavailable:
-        result["flags_unavailable"] = flags_unavailable
-        result["warning"] = (
-            f"Some flags not available on this node type: {', '.join(flags_unavailable)}"
-        )
+    # Read after all writes: linked display/render flags can change each other.
+    readers = {"display": "isDisplayFlagSet", "render": "isRenderFlagSet", "bypass": "isBypassed"}
+    for flag, expected in flags_set.items():
+        try:
+            actual = getattr(node, readers[flag])()
+        except Exception as exc:
+            if is_connection_error(exc):
+                failure = _handle_connection_error(exc, "set_node_flags")
+                failure.update(
+                    phase="flag_verification", outcome="unknown", retry_safe=False, flag=flag
+                )
+                return failure
+            actual = None
+        if actual != expected:
+            return {
+                "status": "partial",
+                "error": "flag_unverified" if actual is None else "flag_mismatch",
+                "node_path": node_path,
+                "flag": flag,
+                "expected": expected,
+                "actual": actual,
+                "retry_safe": False,
+                "message": f"Cannot confirm {flag}={expected} on {node_path}",
+            }
 
     if not flags_set:
         result["message"] = "No flags were set (all values were None or unavailable)"
@@ -600,6 +638,15 @@ def reorder_inputs(
 
     try:
         actual = {w.inputIndex(): (w.inputNode(), w.outputIndex()) for w in node.inputConnections()}
+        # RPyC equality can itself lose the transport after a successful write.
+        mismatch = next(
+            (
+                i
+                for i in sorted(actual.keys() | expected.keys())
+                if actual.get(i) != expected.get(i)
+            ),
+            None,
+        )
     except Exception as exc:
         if is_connection_error(exc):
             failure = _handle_connection_error(exc, "reorder_inputs")
@@ -609,14 +656,12 @@ def reorder_inputs(
             outcome="unknown", retry_safe=False, phase="reorder_verification", node_path=node_path
         )
         return failure
-    if actual != expected:
+    if mismatch is not None:
         return {
             "status": "partial",
             "error": "wire_mismatch",
             "node_path": node_path,
-            "input_index": min(
-                i for i in actual.keys() | expected.keys() if actual.get(i) != expected.get(i)
-            ),
+            "input_index": mismatch,
             "retry_safe": False,
             "message": "Reordered wiring differs from request. Inspect before retrying.",
         }

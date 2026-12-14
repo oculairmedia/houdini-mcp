@@ -361,6 +361,89 @@ def test_reorder_reads_each_wire_once_per_snapshot(mock_connection):
             wire.outputIndex.assert_called_once()
 
 
+@pytest.mark.parametrize("case", ["linked", "ignored", "unavailable", "clean"])
+def test_flag_final_state(mock_connection, case):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.setBypass(False)
+    if case == "linked":
+        render = node.setRenderFlag
+
+        def linked(value):
+            render(value)
+            node.setDisplayFlag(value)
+
+        node.setRenderFlag = linked
+    elif case == "ignored":
+        node.setBypass = Mock()
+    elif case == "unavailable":
+        node.isBypassed = Mock(side_effect=RuntimeError("unavailable"))
+    result = set_node_flags(node.path(), display=True, render=False, bypass=True)
+    if case == "clean":
+        assert result["status"] == "success"
+    else:
+        assert result["status"] == "partial" and result["retry_safe"] is False
+        assert result["flag"] == ("display" if case == "linked" else "bypass")
+        assert result["error"] == ("flag_unverified" if case == "unavailable" else "flag_mismatch")
+
+
+@pytest.mark.parametrize("missing", ["setDisplayFlag", "setRenderFlag", "setBypass"])
+def test_unsupported_flag_blocks_entire_edit(mock_connection, missing):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    setters = [Mock(), Mock(), Mock()]
+    node.setDisplayFlag, node.setRenderFlag, node.setBypass = setters
+    node.bypass = None
+    setattr(node, missing, None)
+    result = set_node_flags(node.path(), display=True, render=False, bypass=True)
+    assert result["outcome"] == "not_applied" and result["flags_set"] == {}
+    for setter in setters:
+        setter.assert_not_called()
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_flag_timeout_stops_following_writes(mock_connection, monkeypatch, applied):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    original = node.setRenderFlag
+    original(False)
+
+    def lost_reply(value):
+        if applied:
+            original(value)
+        raise TimeoutError("result expired")
+
+    node.setRenderFlag = Mock(side_effect=lost_reply)
+    node.bypass = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", Mock())
+    result = set_node_flags(node.path(), display=True, render=True, bypass=True)
+    assert result["flag"] == "render" and result["phase"] == "flag_write"
+    assert result["outcome"] == "unknown" and not result["retry_safe"]
+    assert node.isRenderFlagSet() is applied
+    node.setRenderFlag.assert_called_once()
+    node.bypass.assert_not_called()
+
+
+def test_native_bypass_api(mock_connection):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.bypass = Mock(wraps=node.setBypass)
+    node.setBypass = None
+    for state in (True, False):
+        assert set_node_flags(node.path(), bypass=state)["status"] == "success"
+        assert node.isBypassed() is state
+    node.bypass = None
+    assert set_node_flags(node.path(), bypass=True)["status"] == "error"
+
+
 def test_flagged_outputs_win_over_other_branches():
     from houdini_mcp.tools.wiring import _downstream
 
