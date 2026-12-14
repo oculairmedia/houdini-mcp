@@ -8,6 +8,8 @@ Note: We use rpyc.classic directly instead of hrpyc because:
 
 import concurrent.futures
 import logging
+import math
+import os
 import random
 import time
 from collections.abc import Callable
@@ -173,7 +175,7 @@ def connect(
     port: int = 18811,
     max_retries: int = DEFAULT_MAX_RETRIES,
     retry_delay: float = DEFAULT_RETRY_DELAY,
-    sync_timeout: float = DEFAULT_SYNC_TIMEOUT,
+    sync_timeout: float | None = None,
     jitter: bool = True,
 ) -> tuple[Any, Any]:
     """
@@ -196,6 +198,10 @@ def connect(
     Raises:
         HoudiniConnectionError: If connection fails after all retries
     """
+    if sync_timeout is None:
+        sync_timeout = float(os.getenv("HOUDINI_RPC_TIMEOUT", str(DEFAULT_SYNC_TIMEOUT)))
+    if not math.isfinite(sync_timeout) or sync_timeout <= 0:
+        raise ValueError("HOUDINI_RPC_TIMEOUT must be positive and finite")
     last_error: Exception | None = None
     current_delay = retry_delay
 

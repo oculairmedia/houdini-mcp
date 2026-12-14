@@ -167,6 +167,9 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 self.manager._finish(self.record)
                 return False
 
+            if self.record.result == "not_applied":
+                self.manager._finish(self.record)
+                return False
             self.record.result = "committed"
             if self.record.undo_label:
                 labels = self.manager.hou.undos.undoLabels()
@@ -274,6 +277,7 @@ class TransactionManager:
                 raise TransactionConflict("Agent transaction is not the next undo operation")
             if (
                 not committed.after_revision
+                or committed.after_revision.startswith("incomplete:")
                 or self._signature(committed) != committed.after_revision
             ):
                 raise TransactionConflict("Scene changed after the agent transaction")

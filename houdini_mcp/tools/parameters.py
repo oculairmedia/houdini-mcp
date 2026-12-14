@@ -59,22 +59,30 @@ def set_parameter(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     parm = node.parm(param_name)
     if parm is None:
         # Try parmTuple for vector parameters
         parm_tuple = node.parmTuple(param_name)
         if parm_tuple is None:
-            return _missing_parameter(
-                node, param_name, f"Parameter not found: {param_name} on {node_path}"
-            )
+            return {
+                **_missing_parameter(
+                    node, param_name, f"Parameter not found: {param_name} on {node_path}"
+                ),
+                "outcome": "not_applied",
+            }
         # Set tuple value
         if isinstance(value, (list, tuple)):
             parm_tuple.set(value)
         else:
             return {
                 "status": "error",
+                "outcome": "not_applied",
                 "message": f"Parameter {param_name} is a tuple, provide a list/tuple value",
             }
     else:
