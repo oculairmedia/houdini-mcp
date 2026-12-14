@@ -57,6 +57,83 @@ async def test_geometry_summary_is_summarized_before_capping():
     cap.assert_called_once_with(summarized)
 
 
+@pytest.mark.parametrize(
+    "state,count,expected",
+    [
+        ("cooked", 0, "fail"),
+        ("cooked", 1, "pass"),
+        ("dirty", 2, "unknown"),
+        ("cooked", None, "unknown"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_geometry_expectations_survive_summary_and_cap(state, count, expected):
+    raw = {"status": "success", "cook_state": state, "point_count": count, "primitive_count": 0}
+    with (
+        patch.object(application.tools, "get_geo_summary", return_value=raw),
+        patch.object(
+            application.tools,
+            "summarize_geometry",
+            new=AsyncMock(return_value={"status": "success", "message": "x" * 50000}),
+        ),
+    ):
+        result = await application.get_geo_summary(
+            "/obj/geo/out", 0, False, False, True, "h", 1, 1, 0
+        )
+    assert result["geometry_checks"]["point_count"]["state"] == expected
+    assert result["geometry_checks"]["primitive_count"]["state"] == (
+        "pass" if state == "cooked" else "unknown"
+    )
+
+
+@pytest.mark.parametrize(
+    "size,state",
+    [
+        ([3, 4, 0], "fail"),
+        ([3, 4, 0.1], "pass"),
+        (None, "unknown"),
+        ([3, 4, float("nan")], "unknown"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_geometry_extent(size, state):
+    raw = {
+        "status": "success",
+        "cook_state": "cooked",
+        "point_count": 500,
+        "bounding_box": {"size": size},
+    }
+    with patch.object(application.tools, "get_geo_summary", return_value=raw):
+        result = await application.get_geo_summary(
+            "/obj/g/out", 0, False, False, False, "h", 1, min_points=1, min_extent={"z": 0.1}
+        )
+    checks = result["geometry_checks"]
+    assert set(checks) == {"point_count", "extent_z"}
+    assert checks["point_count"]["state"] == "pass"
+    assert checks["extent_z"]["state"] == state
+
+
+@pytest.mark.asyncio
+async def test_invalid_extents_never_read_geometry():
+    with patch.object(application.tools, "get_geo_summary") as read:
+        for constraint in ({"depth": 1}, {"x": -1}, {"z": float("inf")}):
+            result = await application.get_geo_summary(
+                "/obj/g/out", 0, False, False, False, "h", 1, min_extent=constraint
+            )
+            assert result["error"] == "invalid_input"
+        read.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_negative_minimum_refused_before_read():
+    with patch.object(application.tools, "get_geo_summary") as read:
+        result = await application.get_geo_summary(
+            "/obj/geo/out", 0, False, False, False, "h", 1, -1
+        )
+    assert result["error"] == "invalid_input"
+    read.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_error_search_auto_summarizes_many_errors_before_capping():
     raw = {"status": "success", "error_count": 6}

@@ -1011,6 +1011,9 @@ async def get_geo_summary(
     include_attributes: bool = True,
     include_groups: bool = True,
     summarize: bool = False,
+    min_points: int | None = None,
+    min_primitives: int | None = None,
+    min_extent: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
     Get geometry statistics and metadata for verification.
@@ -1021,6 +1024,9 @@ async def get_geo_summary(
 
     Args:
         node_path: Full path to the SOP node (e.g., "/obj/geo1/sphere1")
+        min_points: Optional expected minimum. Use 1 if empty geometry is unexpected.
+        min_extent: Minimum SOP-space bounding box sizes by axis, e.g. {"z": 0.1}. Omitted axes are not checked.
+        min_primitives: Optional expected primitive minimum. Check geometry_checks for pass, fail or unknown independently of tool status.
         max_sample_points: Maximum number of sample points to return (default: 16, max: 10000).
                           Set to 0 to skip point sampling.
         include_attributes: Whether to include attribute metadata (default: True)
@@ -1031,7 +1037,7 @@ async def get_geo_summary(
     Returns:
         Dict with comprehensive geometry summary including:
         - point_count, primitive_count, vertex_count: Geometry topology stats
-        - bounding_box: {min, max, size, center} vectors in world space
+        - bounding_box: {min, max, size, center} vectors in SOP space
         - cook_state: Current cook state ("cooked", "dirty", "uncooked", "error")
         - attributes: Metadata for point/primitive/vertex/detail attributes
         - groups: Names of point and primitive groups
@@ -1063,6 +1069,9 @@ async def get_geo_summary(
         summarize,
         HOUDINI_HOST,
         HOUDINI_PORT,
+        min_points,
+        min_primitives,
+        min_extent,
     )
 
 
