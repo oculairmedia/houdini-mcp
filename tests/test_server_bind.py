@@ -63,6 +63,7 @@ def test_http_passes_host_origin_guard(monkeypatch, run_mock):
 
     server.run_server()
     middleware = run_mock.call_args.kwargs["middleware"]
+    assert run_mock.call_args.kwargs["host_origin_protection"] is False
     assert [m.cls for m in middleware] == [HostOriginGuard]
 
 

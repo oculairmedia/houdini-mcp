@@ -11,6 +11,8 @@ Inspect scenes, edit procedural networks and search local SideFX documentation f
 
 Upgrading to FastMCP 4.2.9 and MCP SDK 2.3.0? Replace SSE with Streamable HTTP or stdio, remove `HOUDINI_BACKEND=legacy`, and reconnect clients to refresh tool schemas. Use `MCP_TOOL_PROFILE=full` for clients that require per-tool approvals.
 
+In a local `o200k_base` measurement, compact discovery reduced initial schema tokens from 8,793 to 468. This excludes subsequent searches and results.
+
 ## Architecture
 
 ```

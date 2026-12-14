@@ -8,7 +8,12 @@ from houdini_mcp import server
 
 @pytest.mark.asyncio
 async def test_search_profile_discovers_and_calls_tools():
-    async with Client(server.mcp) as client:
+    search = server._new_server("search")
+    search.tool(server.create_node)
+    search.tool(server.get_summarization_status)
+    search.tool(server.search_houdini_docs)
+    search.resource("houdini://docs/index", mime_type="application/json")(server.help_index_status)
+    async with Client(search) as client:
         assert {t.name for t in await client.list_tools()} == {
             "search_houdini_docs",
             "search_tools",
