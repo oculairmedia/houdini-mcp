@@ -430,6 +430,47 @@ def test_flag_timeout_stops_following_writes(mock_connection, monkeypatch, appli
     node.bypass.assert_not_called()
 
 
+@pytest.mark.parametrize("failure", [TimeoutError("lost reply"), RuntimeError("stale wire")])
+def test_remote_comparison_failure_after_reorder(mock_connection, monkeypatch, failure):
+    from houdini_mcp.tools import reorder_inputs
+
+    class RemoteSource:
+        def __eq__(self, other):
+            raise failure
+
+    dst = MockHouNode(path="/obj/merge", name="merge", node_type="merge")
+    mock_connection.add_node(dst)
+    dst.setInput(0, MockHouNode(path="/obj/a"))
+    dst.setInput(1, MockHouNode(path="/obj/b"))
+    initial = dst.inputConnections()
+    stale = Mock()
+    stale.inputIndex.return_value = 0
+    stale.inputNode.return_value = RemoteSource()
+    stale.outputIndex.return_value = 0
+    dst.inputConnections = Mock(side_effect=[initial, [stale]])
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = reorder_inputs(dst.path(), [1, 0])
+    assert result["phase"] == "reorder_verification" and result["retry_safe"] is False
+    assert result["outcome"] == "unknown"
+    assert disconnect.call_count == int(isinstance(failure, TimeoutError))
+
+
+def test_flag_verification_timeout_does_not_replay(mock_connection, monkeypatch):
+    from houdini_mcp.tools import set_node_flags
+
+    node = MockHouNode(path="/obj/output", name="output")
+    mock_connection.add_node(node)
+    node.bypass = Mock()
+    node.isBypassed = Mock(side_effect=TimeoutError("lost reply"))
+    disconnect = Mock()
+    monkeypatch.setattr("houdini_mcp.tools._common.disconnect", disconnect)
+    result = set_node_flags(node.path(), bypass=True)
+    assert result["phase"] == "flag_verification" and result["retry_safe"] is False
+    node.bypass.assert_called_once_with(True)
+    disconnect.assert_called_once()
+
+
 def test_native_bypass_api(mock_connection):
     from houdini_mcp.tools import set_node_flags
 
