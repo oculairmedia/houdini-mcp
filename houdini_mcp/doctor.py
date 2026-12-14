@@ -1,4 +1,4 @@
-"""Read-only, offline installation diagnostics (never connects to Houdini)."""
+"""Offline installation diagnostics. Only --geometry connects to Houdini."""
 
 import argparse
 import json
@@ -70,13 +70,34 @@ def diagnose(*, index: Path = INDEX, expected_version: str | None = None) -> dic
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--geometry",
+        action="store_true",
+        help="Verify native winding and Y-up on the configured live Houdini",
+    )
     parser.add_argument("--index", type=Path, default=INDEX)
     parser.add_argument("--expected-version", help="Expected Houdini version, e.g. 20.5.654")
     args = parser.parse_args(argv)
     report = diagnose(index=args.index, expected_version=args.expected_version)
+    failed = False
+    if args.geometry:
+        from .geometry_health import validate
+
+        try:
+            calibration = validate(
+                [], os.getenv("HOUDINI_HOST", "localhost"), int(os.getenv("HOUDINI_PORT", "18811"))
+            )["calibration"]
+            report["geometry"] = calibration
+            report["connectivity"] = "connected for geometry calibration"
+            failed = not calibration["verified"] or calibration["up"] != "Y"
+        except Exception as exc:
+            report["geometry"] = {"status": "unknown", "reason": str(exc)[:200]}
+            report["connectivity"] = "geometry calibration unavailable"
+            failed = True
     print(json.dumps(report, indent=2))
     return int(
-        bool(report["missing_dependencies"])
+        failed
+        or bool(report["missing_dependencies"])
         or report["index"]["status"] != "ok"
         or not report["config"]["port_valid"]
         or not report["config"]["host_nonempty"]
