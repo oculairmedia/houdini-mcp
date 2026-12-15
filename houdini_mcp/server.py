@@ -1074,8 +1074,15 @@ def render_face_diagnostic(
 
 
 @mcp.tool
-def validate_geometry(node_paths: list[str], require_outward: bool = False) -> dict[str, Any]:
+def validate_geometry(
+    node_paths: list[str], require_outward: bool = False, split_by_input: bool = False
+) -> dict[str, Any]:
     """Inspect up to 64 SOPs using shared point IDs. Returns up to 16 shells per part.
+
+    With split_by_input=true, supply one Merge SOP or its output null. Inspect that
+    output and up to 63 connected inputs. merge_inputs maps slots to parts by path.
+    Only source output 0 is supported; other connections are rejected.
+    Each first_prim is local to its SOP, not an index into the merged output.
 
     After native box calibration, negative signed volume means outward normals and
     positive means inward. Open shells and failed calibration give unknown orientation.
@@ -1085,7 +1092,13 @@ def validate_geometry(node_paths: list[str], require_outward: bool = False) -> d
     """
     from .geometry_health import validate
 
-    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT, require_outward=require_outward)
+    return validate(
+        node_paths,
+        HOUDINI_HOST,
+        HOUDINI_PORT,
+        require_outward=require_outward,
+        split_by_input=split_by_input,
+    )
 
 
 @mcp.tool
