@@ -78,6 +78,50 @@ async def find_error_nodes(
     return apply_response_cap(result)
 
 
+def prepare_line_patch(
+    node_path: str, param_name: str, edits: list[dict[str, str]], host: str, port: int
+):
+    from .core.line_patch import patch_lines
+
+    hou = ensure_connected(host, port)
+    node = hou.node(node_path)
+    if node is None or not node_path.startswith("/") or node.path() != node_path:
+        raise ValueError("Expected an existing absolute node path")
+    parm = node.parm(param_name)
+    if (
+        parm is None
+        or parm.name() != param_name
+        or parm.parmTemplate().type() != hou.parmTemplateType.String
+    ):
+        raise ValueError("Expected a string parameter")
+    if parm.keyframes() or parm.isLocked() or not hou.undos.areEnabled():
+        raise ValueError("Expected an editable static parameter with undo enabled")
+    original = parm.unexpandedString()
+    patched = patch_lines(original, edits)
+
+    def apply_patch():
+        if (
+            ensure_connected(host, port) is not hou
+            or node.path() != node_path
+            or parm.keyframes()
+            or parm.isLocked()
+            or not hou.undos.areEnabled()
+            or parm.unexpandedString() != original
+        ):
+            return {"status": "error", "message": "Parameter or session changed before patch"}
+        parm.set(patched, follow_parm_reference=False)
+        if parm.unexpandedString() != patched:
+            return {"status": "error", "message": "Patch readback mismatch"}
+        return {
+            "status": "success",
+            "node_path": node_path,
+            "param_name": param_name,
+            "matched_lines": len(edits),
+        }
+
+    return apply_patch
+
+
 async def get_geo_summary(
     node_path: str,
     max_sample_points: int,

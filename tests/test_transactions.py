@@ -37,6 +37,7 @@ EXPECTED_MUTATING_TOOLS = {
     "set_node_flags",
     "set_node_position",
     "set_parameter",
+    "patch_parameter_lines",
     "set_render_settings",
 }
 

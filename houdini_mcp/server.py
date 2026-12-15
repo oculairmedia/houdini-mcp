@@ -272,6 +272,30 @@ def set_parameter(
 
 
 @mcp.tool
+def patch_parameter_lines(
+    node_path: str, param_name: str, edits: list[dict[str, str]]
+) -> dict[str, Any]:
+    """Replace 1-64 exact whole lines in a static string parameter in one write.
+
+    Each {find, replace} targets exactly one original line, including indentation
+    but excluding line endings. No regex or cascading replacements.
+    """
+    from .application import prepare_line_patch
+
+    try:
+        apply_patch = prepare_line_patch(node_path, param_name, edits, HOUDINI_HOST, HOUDINI_PORT)
+    except ValueError as exc:
+        return {"status": "error", "outcome": "not_applied", "message": str(exc)}
+    return run_transactional(
+        "patch_parameter_lines",
+        apply_patch,
+        host=HOUDINI_HOST,
+        port=HOUDINI_PORT,
+        affected_paths=[node_path],
+    )
+
+
+@mcp.tool
 def get_node_info(
     node_path: str,
     include_params: bool = True,

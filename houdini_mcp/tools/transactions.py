@@ -44,6 +44,7 @@ MUTATING_TOOL_POLICIES: dict[str, TransactionPolicy] = {
     "set_node_flags": TransactionPolicy.UNDOABLE,
     "set_node_position": TransactionPolicy.UNDOABLE,
     "set_parameter": TransactionPolicy.UNDOABLE,
+    "patch_parameter_lines": TransactionPolicy.UNDOABLE,
     "set_render_settings": TransactionPolicy.UNDOABLE,
 }
 

@@ -345,6 +345,7 @@ def test_core_mutating_wrappers_are_transactional():
         "create_node",
         "delete_node",
         "set_parameter",
+        "patch_parameter_lines",
         "connect_nodes",
         "disconnect_node_input",
         "set_node_flags",
