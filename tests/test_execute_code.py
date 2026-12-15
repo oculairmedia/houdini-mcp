@@ -330,33 +330,30 @@ class TestExecuteCode:
         assert result["status"] == "success"
         assert "error message" in result["stderr"]
 
-    def test_execute_ignores_other_threads_output(self, mock_connection):
+    def test_execute_ignores_other_threads_output(self, mock_connection, monkeypatch):
         """Output printed by another thread must not appear in captured stdout."""
-        import threading
+        import sys
+        from concurrent.futures import ThreadPoolExecutor
+        from io import StringIO
 
         from houdini_mcp.tools import execute_code
 
-        stop = threading.Event()
+        outside = StringIO()
+        monkeypatch.setattr(sys, "stdout", outside)
 
-        def foreign():
-            while not stop.is_set():
-                print("FOREIGN-LINE")
-                stop.wait(0.001)
+        def emit_during_capture():
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(print, "FOREIGN-LINE").result(timeout=5)
 
-        t = threading.Thread(target=foreign)
-        t.start()
-        try:
-            result = execute_code(
-                "import time\nfor _ in range(30):\n    print('own')\n    time.sleep(0.005)",
-                host="localhost",
-                port=18811,
-            )
-        finally:
-            stop.set()
-            t.join(5)
+        monkeypatch.setattr(mock_connection, "emit_foreign", emit_during_capture, raising=False)
+        result = execute_code(
+            "print('own')\nhou.emit_foreign()\nprint('done')",
+            host="localhost",
+            port=18811,
+        )
         assert result["status"] == "success"
-        assert "own" in result["stdout"]
-        assert "FOREIGN-LINE" not in result["stdout"]
+        assert result["stdout"].splitlines() == ["own", "done"]
+        assert outside.getvalue().splitlines() == ["FOREIGN-LINE"]
 
     def test_execute_captures_writelines(self, mock_connection):
         """sys.stdout.writelines output must land in captured stdout."""
