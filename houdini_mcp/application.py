@@ -78,6 +78,23 @@ async def find_error_nodes(
     return apply_response_cap(result)
 
 
+def geometry_census(
+    paths: list[str], attribute: str | None, host: str, port: int
+) -> dict[str, Any]:
+    from .adapters.census import census
+    from .connection import get_connection
+
+    if not 1 <= len(paths) <= 64 or any(not p.startswith("/") or len(p) > 512 for p in paths):
+        raise ValueError("Provide 1-64 absolute SOP paths")
+    if attribute is not None and (not attribute.strip() or len(attribute) > 128):
+        raise ValueError("Expected a primitive attribute name")
+    hou = ensure_connected(host, port)
+    rows = census(hou, get_connection(), paths, attribute)
+    successes = sum(row["status"] == "success" for row in rows)
+    status = "success" if successes == len(paths) else "partial" if successes else "error"
+    return {"status": status, "nodes": rows}
+
+
 async def get_geo_summary(
     node_path: str,
     max_sample_points: int,

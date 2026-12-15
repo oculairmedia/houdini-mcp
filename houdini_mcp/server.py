@@ -1069,7 +1069,7 @@ def validate_geometry(node_paths: list[str]) -> dict[str, Any]:
 
 @mcp.tool
 async def get_geo_summary(
-    node_path: str,
+    node_path: str | None = None,
     max_sample_points: int = 16,
     include_attributes: bool = True,
     include_groups: bool = True,
@@ -1077,9 +1077,17 @@ async def get_geo_summary(
     min_points: int | None = None,
     min_primitives: int | None = None,
     min_extent: dict[str, float] | None = None,
+    node_paths: list[str] | None = None,
+    counts_by_prim_attribute: str | None = None,
 ) -> dict[str, Any]:
     """
     Get geometry statistics and metadata for verification.
+
+    Alternatively pass node_paths (1-64 SOPs) for a compact batch census. Returns
+    ordered nodes with point, primitive and vertex counts or per-node errors.
+    Set counts_by_prim_attribute="shop_materialpath" for a scalar string histogram
+    (128 distinct values per node, one million primitives per batch). Do not mix
+    batch mode with single-node sampling, summaries or expectations.
 
     Check geometry_health before any winding change. Never reverse a whole node
     when whole_node_reverse is do_not_reverse. Use inspect_first_prim with
@@ -1128,6 +1136,21 @@ async def get_geo_summary(
         # Full detail for verification with AI summary
         get_geo_summary("/obj/geo1/noise1", max_sample_points=200, summarize=True)
     """
+    if node_paths is not None:
+        if (
+            node_path is not None
+            or summarize
+            or max_sample_points != 16
+            or not include_attributes
+            or not include_groups
+            or any(x is not None for x in (min_points, min_primitives, min_extent))
+        ):
+            raise ValueError("Cannot combine node_paths with single-node options")
+        return application.geometry_census(
+            node_paths, counts_by_prim_attribute, HOUDINI_HOST, HOUDINI_PORT
+        )
+    if node_path is None or counts_by_prim_attribute is not None:
+        raise ValueError("Provide node_path or use node_paths for an attribute census")
     return await application.get_geo_summary(
         node_path,
         max_sample_points,

@@ -1,0 +1,77 @@
+import builtins
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from fastmcp import Client
+
+from houdini_mcp import application, connection, server
+
+
+@pytest.fixture
+def geo(monkeypatch):
+    frozen = Mock()
+    frozen.intrinsicValue.side_effect = {
+        "pointcount": 4,
+        "primitivecount": 3,
+        "vertexcount": 9,
+    }.__getitem__
+    attr = frozen.findPrimAttrib.return_value
+    attr.size.return_value = 1
+    attr.dataType.return_value = "String"
+    attr.isArrayType.return_value = False
+    frozen.primStringAttribValues.return_value = ("wood", "wood", "iron")
+    source = Mock()
+    source.freeze.return_value = frozen
+    node = SimpleNamespace(geometry=lambda: source, errors=lambda: ())
+    bad = SimpleNamespace(geometry=lambda: source, errors=lambda: ("failed",))
+    hou = SimpleNamespace(
+        SopNode=SimpleNamespace,
+        attribData=SimpleNamespace(String="String"),
+        node={"/a": node, "/bad": bad}.get,
+    )
+    monkeypatch.setattr(application, "ensure_connected", lambda *_: hou)
+    monkeypatch.setattr(connection, "get_connection", lambda: SimpleNamespace(builtin=builtins))
+    return frozen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["full", "search"])
+async def test_census_transport(geo, profile):
+    mcp = server._new_server(profile)
+    mcp.tool(server.get_geo_summary)
+    args = {"node_paths": ["/a", "/bad", "/missing"], "counts_by_prim_attribute": "material"}
+    async with Client(mcp) as client:
+        if profile == "full":
+            result = await client.call_tool("get_geo_summary", args)
+        else:
+            result = await client.call_tool(
+                "call_tool", {"name": "get_geo_summary", "arguments": args}
+            )
+    import json
+
+    report = json.loads(result.content[0].text)
+    assert report["status"] == "partial"
+    ok, bad, missing = report["nodes"]
+    assert ok["counts_by_prim_attribute"] == {"material": {"wood": 2, "iron": 1}}
+    assert ok["primitive_count"] == 3
+    assert bad["status"] == missing["status"] == "error"
+    geo.primStringAttribValues.assert_called_once_with("material")
+
+
+@pytest.mark.asyncio
+async def test_census_limits(geo):
+    assert (await server.get_geo_summary(node_paths=["/a"]))["status"] == "success"
+    geo.primStringAttribValues.assert_not_called()
+    for args in (
+        {},
+        {"node_paths": []},
+        {"node_paths": ["/a"] * 65},
+        {"node_paths": ["/a"], "summarize": True},
+        {"node_paths": ["/a"], "counts_by_prim_attribute": " "},
+    ):
+        with pytest.raises(ValueError):
+            await server.get_geo_summary(**args)
+    geo.primStringAttribValues.return_value = ("incomplete",)
+    result = await server.get_geo_summary(node_paths=["/a"], counts_by_prim_attribute="mat")
+    assert result["status"] == "error"
