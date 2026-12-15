@@ -35,6 +35,33 @@ class TestBindFailure:
             finally:
                 listener.stop()
 
+    def test_windows_access_denied_on_default_port_falls_back(
+        self, monkeypatch, fake_hrpyc_windows_denied, fake_hou
+    ):
+        # Windows raises WSAEACCES (10013) instead of WSAEADDRINUSE when the port
+        # is held under exclusive address use; that is still a collision.
+        monkeypatch.setattr("houdini_mcp_plugin.listener.DEFAULT_PORT", 18811)
+        listener = RemoteListener(hrpyc=fake_hrpyc_windows_denied, hou=fake_hou)
+        try:
+            result = listener.start(ListenerConfig(host="127.0.0.1", port=18811))
+            assert result["status"] == "success"
+            assert result["bound_port"] not in (0, 18811)
+        finally:
+            listener.stop()
+
+    def test_windows_access_denied_on_explicit_port_still_errors(
+        self, monkeypatch, fake_hrpyc_windows_denied, fake_hou
+    ):
+        # The fallback is only for the default port: an explicit port must report
+        # the failure rather than silently binding somewhere else.
+        monkeypatch.setattr("houdini_mcp_plugin.listener.DEFAULT_PORT", 18811)
+        listener = RemoteListener(hrpyc=fake_hrpyc_windows_denied, hou=fake_hou)
+        result = listener.start(ListenerConfig(host="127.0.0.1", port=19000))
+
+        assert result["status"] == "error"
+        assert result["running"] is False
+        assert listener.is_running() is False
+
     def test_start_reports_error_on_bind_failure(self, fake_hrpyc_bind_fail, fake_hou):
         listener = RemoteListener(hrpyc=fake_hrpyc_bind_fail, hou=fake_hou)
         result = listener.start(ListenerConfig(host="127.0.0.1", port=0))

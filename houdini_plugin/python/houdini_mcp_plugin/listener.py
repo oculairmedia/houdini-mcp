@@ -344,9 +344,11 @@ class RemoteListener:
                 try:
                     server = self._build_server(hrpyc, cfg, policy)
                 except OSError as conflict:
+                    # Windows reports a held port as WSAEACCES (10013) rather than
+                    # WSAEADDRINUSE (10048) when the socket has exclusive address use.
                     occupied = (
-                        conflict.errno in (errno.EADDRINUSE, 10048)
-                        or getattr(conflict, "winerror", None) == 10048
+                        conflict.errno in (errno.EADDRINUSE, 10048, 10013)
+                        or getattr(conflict, "winerror", None) in (10048, 10013)
                     )
                     if cfg.port != DEFAULT_PORT or not occupied:
                         raise

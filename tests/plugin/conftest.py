@@ -14,9 +14,11 @@ so we add it to ``sys.path`` here.
 
 from __future__ import annotations
 
+import errno
 import socket
 import sys
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,7 @@ class FakeThreadedServer:
         authenticator: Any = None,
         protocol_config: dict | None = None,
         fail_bind: bool = False,
+        fail_errno: int = errno.EADDRINUSE,
         **kwargs: Any,
     ) -> None:
         self.service = service
@@ -60,6 +63,7 @@ class FakeThreadedServer:
         self.logger = _FakeLogger()
 
         self._fail_bind = fail_bind
+        self._fail_errno = fail_errno
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -67,7 +71,7 @@ class FakeThreadedServer:
         self.bound_port = port
 
         if self._fail_bind:
-            raise OSError(98, "Address already in use")
+            raise OSError(self._fail_errno, "Address already in use")
 
         # Bind eagerly (like ThreadedServer does in __init__) so that a
         # port-in-use collision surfaces before start().
@@ -133,13 +137,20 @@ class _FakeLogger:
 class FakeHrpycModule:
     """Emulates the ``hrpyc`` module surface the plugin depends on."""
 
-    def __init__(self, fail_bind: bool = False) -> None:
+    def __init__(
+        self, fail_bind: bool = False, fail_errnos: Sequence[int] = ()
+    ) -> None:
         self.SlaveService = object  # sentinel service class
         self._fail_bind = fail_bind
+        self._fail_errnos = list(fail_errnos)
         self.servers: list[FakeThreadedServer] = []
 
     def ThreadedServer(self, *args: Any, **kwargs: Any) -> FakeThreadedServer:
-        kwargs.setdefault("fail_bind", self._fail_bind)
+        if self._fail_errnos:
+            kwargs["fail_bind"] = True
+            kwargs["fail_errno"] = self._fail_errnos.pop(0)
+        else:
+            kwargs.setdefault("fail_bind", self._fail_bind)
         server = FakeThreadedServer(*args, **kwargs)
         self.servers.append(server)
         return server
@@ -171,6 +182,12 @@ def fake_hrpyc() -> FakeHrpycModule:
 @pytest.fixture
 def fake_hrpyc_bind_fail() -> FakeHrpycModule:
     return FakeHrpycModule(fail_bind=True)
+
+
+@pytest.fixture
+def fake_hrpyc_windows_denied() -> FakeHrpycModule:
+    """First bind fails with WSAEACCES (10013); the retry on port 0 succeeds."""
+    return FakeHrpycModule(fail_errnos=[10013])
 
 
 @pytest.fixture
