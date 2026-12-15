@@ -41,6 +41,7 @@ MUTATING_TOOL_POLICIES: dict[str, TransactionPolicy] = {
     "reorder_inputs": TransactionPolicy.UNDOABLE,
     "save_scene": TransactionPolicy.EXTERNAL_SIDE_EFFECT,
     "set_node_color": TransactionPolicy.UNDOABLE,
+    "set_parameters": TransactionPolicy.UNDOABLE,
     "set_node_flags": TransactionPolicy.UNDOABLE,
     "set_node_position": TransactionPolicy.UNDOABLE,
     "set_parameter": TransactionPolicy.UNDOABLE,

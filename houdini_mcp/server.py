@@ -1441,6 +1441,37 @@ def layout_children(
 
 
 @mcp.tool
+def set_parameters(edits: list[dict[str, Any]]) -> dict[str, Any]:
+    """Set 1-64 static scalar parameters in one undo group and verify final values.
+
+    Each edit has node_path, param_name and value (string, int, float or toggle).
+    Use component names such as tx. Duplicate targets and keyed channels are rejected.
+    Undo covers Houdini edits, not external callback side effects.
+    """
+    from .adapters.parameter_batch import apply_batch, prepare
+    from .connection import ensure_connected
+
+    hou = ensure_connected(HOUDINI_HOST, HOUDINI_PORT)
+    try:
+        targets = prepare(hou, edits)
+    except ValueError as exc:
+        return {"status": "error", "outcome": "not_applied", "message": str(exc)}
+
+    def write():
+        if ensure_connected(HOUDINI_HOST, HOUDINI_PORT) is not hou:
+            return {"status": "error", "message": "Houdini session changed"}
+        return apply_batch(hou, targets)
+
+    return run_transactional(
+        "set_parameters",
+        write,
+        host=HOUDINI_HOST,
+        port=HOUDINI_PORT,
+        affected_paths=list(dict.fromkeys(path for path, _ in targets)),
+    )
+
+
+@mcp.tool
 def set_node_color(node_path: str, color: list[float]) -> dict[str, Any]:
     """
     Set the display color of a node in the network editor.
