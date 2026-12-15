@@ -153,6 +153,22 @@ def test_unavailable_hints_preserve_validation_error(
     parent.createNode.assert_called_once()
 
 
+@pytest.mark.parametrize("stage", ["creation", "hints", "permission"])
+def test_creation_errors_are_not_type_suggestions(mock_connection, stage):
+    from houdini_mcp.tools.nodes import create_node
+
+    parent = mock_connection.node("/obj")
+    failure = PermissionError("locked") if stage == "permission" else EOFError("disconnected")
+    parent.createNode = Mock(
+        side_effect=RuntimeError("Invalid node type") if stage == "hints" else failure
+    )
+    parent.childTypeCategory = Mock(side_effect=failure)
+    with pytest.raises(type(failure)) as caught:
+        create_node.__wrapped__("camra")
+    assert caught.value is failure
+    parent.createNode.assert_called_once()
+
+
 def test_rpc_timeout_override(monkeypatch):
     connect = Mock(return_value=(None, None))
     monkeypatch.setattr(connection, "_do_connect", connect)
@@ -162,3 +178,5 @@ def test_rpc_timeout_override(monkeypatch):
     monkeypatch.setenv("HOUDINI_RPC_TIMEOUT", "nan")
     with pytest.raises(ValueError):
         connection.connect()
+    connection.connect(sync_timeout=12)
+    connect.assert_called_with("localhost", 18811, 12)
