@@ -4,7 +4,7 @@ import inspect
 import json
 
 
-def inspect_geometry(hou, paths, compact=False, snapshot=None):
+def inspect_geometry(hou, paths, compact=False, snapshot=None, split_by_input=False):
     import json
     import math
     from collections import defaultdict
@@ -132,6 +132,35 @@ def inspect_geometry(hou, paths, compact=False, snapshot=None):
         "parts": {},
         "offending_nodes": [],
     }
+    if split_by_input:
+        if len(paths) != 1 or snapshot is not None:
+            raise ValueError("Input inspection requires one output SOP")
+        output = hou.node(paths[0])
+        current = output
+        visited = set()
+        while isinstance(current, hou.SopNode) and current.type().name() == "null":
+            if current.path() in visited or len(visited) >= 32 or current.isBypassed():
+                raise ValueError("Unsupported output null chain")
+            visited.add(current.path())
+            current = current.input(0)
+        if (
+            not isinstance(current, hou.SopNode)
+            or current.type().name() != "merge"
+            or current.isBypassed()
+        ):
+            raise ValueError("Expected a non-bypassed Merge SOP or output null chain")
+        sources = []
+        for slot, source in enumerate(current.inputs()):
+            if source is not None:
+                sources.append({"slot": slot, "node_path": source.path()})
+        if not 1 <= len(sources) <= 63:
+            raise ValueError("Expected 1-63 connected merge inputs")
+        report["merge_inputs"] = {
+            "output": output.path(),
+            "merge": current.path(),
+            "sources": sources,
+        }
+        paths = list(dict.fromkeys([output.path(), *(row["node_path"] for row in sources)]))
     for path in paths:
         try:
             geo = snapshot
@@ -231,7 +260,9 @@ def inspect_geometry(hou, paths, compact=False, snapshot=None):
     return json.dumps(report, allow_nan=False)
 
 
-def validate(paths: list[str], host: str, port: int, compact: bool = False) -> dict:
+def validate(
+    paths: list[str], host: str, port: int, compact: bool = False, *, split_by_input: bool = False
+) -> dict:
     from .connection import ensure_connected, get_connection
 
     if len(paths) > 64 or any(not p.startswith("/") or len(p) > 512 for p in paths):
@@ -240,7 +271,7 @@ def validate(paths: list[str], host: str, port: int, compact: bool = False) -> d
     conn = get_connection()
     ns = conn.builtin.dict()
     conn.builtin.exec(inspect.getsource(inspect_geometry), ns)
-    report = json.loads(ns["inspect_geometry"](hou, tuple(paths), compact))
+    report = json.loads(ns["inspect_geometry"](hou, tuple(paths), compact, None, split_by_input))
     if not isinstance(report, dict):
         raise ValueError("Invalid geometry report")
     return report

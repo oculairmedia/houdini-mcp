@@ -1070,11 +1070,16 @@ def render_face_diagnostic(
 
 
 @mcp.tool
-def validate_geometry(node_paths: list[str]) -> dict[str, Any]:
-    """Calibrate against a native box and inspect up to 64 SOPs. Topology uses shared point IDs. Open shells have unknown orientation. Returns the first 16 shells per part, problems first."""
+def validate_geometry(node_paths: list[str], split_by_input: bool = False) -> dict[str, Any]:
+    """Calibrate against a native box and inspect up to 64 SOPs. Topology uses shared point IDs. Open shells have unknown orientation. Returns the first 16 shells per part, problems first.
+
+    With split_by_input=true, supply one Merge SOP or its output null. Inspect that
+    output and up to 63 connected inputs. merge_inputs maps slots to parts by path.
+    Each first_prim is local to its SOP, not an index into the merged output.
+    """
     from .geometry_health import validate
 
-    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT)
+    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT, split_by_input=split_by_input)
 
 
 @mcp.tool

@@ -1,0 +1,79 @@
+import builtins
+from types import SimpleNamespace
+
+import pytest
+
+from houdini_mcp import connection, server
+
+
+class Sop:
+    def __init__(self, path, kind, *sources):
+        self.path = lambda: path
+        self.type = lambda: SimpleNamespace(name=lambda: kind)
+        self.inputs = lambda: sources
+        self.input = lambda slot: sources[slot] if sources else None
+        self.isBypassed = lambda: False
+        self.geometry = lambda: None
+
+
+@pytest.fixture
+def network(monkeypatch):
+    # Reuse the native-box stand-in used for shell calibration.
+    from tests.test_shell_calibration import Mesh
+
+    def verb(name):
+        return SimpleNamespace(
+            setParms=lambda _: None, execute=lambda geo, _: geo.cube(reverse=name == "reverse")
+        )
+
+    nodes = {}
+    hou = SimpleNamespace(
+        Geometry=Mesh,
+        Polygon=SimpleNamespace,
+        SopNode=Sop,
+        sopNodeTypeCategory=lambda: SimpleNamespace(nodeVerb=verb),
+        isUIAvailable=lambda: False,
+        node=nodes.get,
+    )
+    monkeypatch.setattr(connection, "ensure_connected", lambda *_: hou)
+    monkeypatch.setattr(connection, "get_connection", lambda: SimpleNamespace(builtin=builtins))
+    for path in ("/stock", "/canvas", "/OUT"):
+        node = Sop(path, "box")
+        mesh = Mesh()
+        mesh.cube(reverse=path == "/canvas")
+        node.geometry = lambda m=mesh: m
+        node.errors = lambda: ()
+        nodes[path] = node
+    merge = Sop("/merge", "merge", nodes["/stock"], None, nodes["/canvas"], nodes["/stock"])
+    nodes["/OUT"].type = lambda: SimpleNamespace(name=lambda: "null")
+    nodes["/OUT"].input = lambda _slot: merge
+    nodes["/merge"] = merge
+    return nodes
+
+
+def test_input_orientation(network):
+    report = server.validate_geometry(["/OUT"], split_by_input=True)
+    assert report["merge_inputs"] == {
+        "merge": "/merge",
+        "output": "/OUT",
+        "sources": [
+            {"slot": 0, "node_path": "/stock"},
+            {"slot": 2, "node_path": "/canvas"},
+            {"slot": 3, "node_path": "/stock"},
+        ],
+    }
+    assert list(report["parts"]) == ["/OUT", "/stock", "/canvas"]
+    assert report["parts"]["/stock"]["orientation_counts"]["outward"] == 1
+    assert report["parts"]["/canvas"]["orientation_counts"]["inward"] == 1
+
+
+def test_invalid_graphs(network):
+    for paths in ([], ["/OUT", "/stock"], ["/stock"], ["/missing"]):
+        with pytest.raises(ValueError):
+            server.validate_geometry(paths, split_by_input=True)
+    network["/merge"].inputs = lambda: [network["/stock"]] * 64
+    with pytest.raises(ValueError, match="63"):
+        server.validate_geometry(["/OUT"], split_by_input=True)
+    network["/OUT"].input = lambda _slot: network["/OUT"]
+    with pytest.raises(ValueError, match="chain"):
+        server.validate_geometry(["/OUT"], split_by_input=True)
