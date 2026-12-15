@@ -66,7 +66,10 @@ def build():
     p = h.node("/obj/POLDER_LANDSCAPE")
     merge = p.node("LANDSCAPE")
     original = p.node("WILLOWS")
-    assert merge.inputs()[4] == original and not p.node("WILLOW_COMPARE")
+    if not original or not merge or len(merge.inputs()) < 5 or merge.inputs()[4] != original:
+        raise ValueError("Unexpected willow wiring")
+    if p.node("WILLOW_COMPARE") or p.node("POLLARDED_WILLOWS"):
+        raise ValueError("An existing willow study was found")
 
     def wrangle(name, src, code):
         n = p.createNode("attribwrangle", name)

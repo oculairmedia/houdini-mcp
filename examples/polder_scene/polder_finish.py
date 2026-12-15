@@ -98,9 +98,32 @@ def finish():
     h = ensure_connected(os.environ["HOUDINI_HOST"], 18811)
     p = h.node("/obj/POLDER_LANDSCAPE")
     main = p.node("LANDSCAPE")
+    willow = p.node("WILLOW_COMPARE")
+    if not main or not willow or not p.node("POLLARDED_WILLOWS"):
+        raise ValueError("Run the pollard study on a matching landscape first")
+    expected = {0: "POLDER", 4: "WILLOW_COMPARE", 5: "BULB_FIELDS", 6: "HORIZON"}
+    inputs = main.inputs()
+    if any(
+        i >= len(inputs) or not inputs[i] or inputs[i].name() != name
+        for i, name in expected.items()
+    ):
+        raise ValueError("Unexpected landscape wiring")
+    if len(willow.inputs()) < 2 or willow.inputs()[1] != p.node("POLLARDED_WILLOWS"):
+        raise ValueError("Unexpected willow variant")
+    names = [
+        "Remove_Branch_Scale",
+        "Canal_Margins",
+        "Wind_Ripples",
+        "Canal_Surface",
+        "WATER_COMPARE",
+    ]
+    for layer in ("SKYLINE", "FLOWERS"):
+        names.extend([f"Keep_{layer}_Base", f"Grow_{layer}", f"{layer}_COMPARE"])
+    if any(p.node(name) for name in names):
+        raise ValueError("Refusing to overwrite an existing treatment")
 
     def create(kind, name, source=None):
-        n = p.node(name) or p.createNode(kind, name)
+        n = p.createNode(kind, name)
         if source:
             n.setInput(0, source)
         return n
