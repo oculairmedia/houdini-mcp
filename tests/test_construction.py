@@ -9,10 +9,10 @@ from houdini_mcp.core.construction import check_sites, expected_sites
 
 @pytest.fixture
 def scene(monkeypatch):
-    node = SimpleNamespace(geometry=Mock(), errors=Mock(return_value=()))
+    node = SimpleNamespace(geometryAtFrame=Mock(), errors=Mock(return_value=()))
     hou = SimpleNamespace(frame=Mock(return_value=16), node=lambda _: node, SopNode=SimpleNamespace)
     node.path = lambda: "/obj/markers"
-    geo = node.geometry.return_value.freeze.return_value
+    geo = node.geometryAtFrame.return_value.freeze.return_value
     geo.intrinsicValue.return_value = 3
     geo.pointFloatAttribValues.return_value = (0, 0, 0, 1, 0, 0, 2, 0, 0)
     monkeypatch.setattr(application, "ensure_connected", lambda *_: hou)
@@ -52,6 +52,33 @@ def test_unavailable(scene, case):
     else:
         hou.frame.side_effect = [16, 17]
     assert inspect_markers()["status"] == "unknown"
+
+
+def test_snapshot_pinned_to_reported_frame(scene):
+    hou, node, _ = scene
+    hou.frame.return_value = 16.5
+    result = inspect_markers()
+    assert result["status"] == "pass" and result["frame"] == 16.5
+    node.geometryAtFrame.assert_called_once_with(16.5)
+
+
+@pytest.mark.parametrize("stage", ["frame", "lookup", "cook", "freeze", "positions"])
+def test_read_exception_is_unknown(scene, stage):
+    hou, node, geo = scene
+    hou.node = Mock(return_value=node)
+    reads = {
+        "frame": hou.frame,
+        "lookup": hou.node,
+        "cook": node.geometryAtFrame,
+        "freeze": node.geometryAtFrame.return_value.freeze,
+        "positions": geo.pointFloatAttribValues,
+    }
+    reads[stage].side_effect = RuntimeError("snapshot unavailable")
+    result = inspect_markers()
+    assert result["status"] == "unknown" and "snapshot failed" in result["reason"]
+    assert result["node_path"] == "/obj/markers" and result["space"] == "SOP-local"
+    assert result["frame"] == (None if stage == "frame" else 16)
+    assert "positions_sha256" not in result
 
 
 def test_invalid_patterns_and_limit():
