@@ -239,7 +239,13 @@ def manage_cache(action: str, host: str, port: int) -> dict[str, Any]:
 
 
 def render_camera(
-    camera_path: str, frame: int, resolution: list[int], host: str, port: int
+    camera_path: str,
+    frame: int,
+    resolution: list[int],
+    host: str,
+    port: int,
+    *,
+    backfacecull: bool = True,
 ) -> tuple[dict[str, Any], bytes]:
     """Return verified camera evidence, without encoding it for a particular transport."""
     import hashlib
@@ -249,17 +255,20 @@ def render_camera(
     from .core.camera import validate_capture, validate_png
 
     validate_capture(camera_path, frame, resolution)
+    if not isinstance(backfacecull, bool):
+        raise ValueError("backfacecull must be a boolean")
     hou = ensure_connected(host, port)
     conn = get_connection()
     if conn is None:
         raise RuntimeError("Houdini disconnected")
-    data = capture_camera(hou, conn.modules, camera_path, frame, resolution)
+    data = capture_camera(hou, conn.modules, camera_path, frame, resolution, backfacecull)
     validate_png(data, resolution)
     return {
         "camera_path": camera_path,
         "frame": frame,
         "resolution": resolution,
         "renderer": "opengl",
+        "backfacecull": backfacecull,
         "format": "png",
         "sha256": hashlib.sha256(data).hexdigest(),
     }, data

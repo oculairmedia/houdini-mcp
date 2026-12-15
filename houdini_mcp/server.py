@@ -6,7 +6,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.resources import ResourceContent, ResourceResult
-from pydantic import StrictInt
+from pydantic import StrictBool, StrictInt
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -567,8 +567,17 @@ def find_nodes(
 
 
 @mcp.tool
-def render_camera(camera_path: str, frame: StrictInt, resolution: list[StrictInt] | None = None):
-    """Capture a named OBJ camera at one exact frame via OpenGL. Returns provenance and a PNG image. Resolution [width, height] defaults to [1280, 720]."""
+def render_camera(
+    camera_path: str,
+    frame: StrictInt,
+    resolution: list[StrictInt] | None = None,
+    backfacecull: StrictBool = True,
+):
+    """Capture an OBJ camera via OpenGL. Returns provenance and a PNG (default 1280x720).
+
+    Backface culling defaults on. Compare with backfacecull=false to reveal missing
+    front faces. Use validate_geometry for winding, not the camera view alone.
+    """
     import json
 
     from fastmcp.utilities.types import Image
@@ -579,6 +588,7 @@ def render_camera(camera_path: str, frame: StrictInt, resolution: list[StrictInt
         [1280, 720] if resolution is None else resolution,
         HOUDINI_HOST,
         HOUDINI_PORT,
+        backfacecull=backfacecull,
     )
     return [json.dumps(metadata), Image(data=data, format="png")]
 

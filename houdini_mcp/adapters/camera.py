@@ -5,14 +5,14 @@ import inspect
 from ..core.camera import MAX_BYTES
 
 
-def capture_camera(hou, modules, camera_path, frame, resolution):
+def capture_camera(hou, modules, camera_path, frame, resolution, backfacecull=True):
     # Keep cleanup on the host even when the requesting client disconnects.
     ns = modules.builtins.dict()
     modules.builtins.exec(inspect.getsource(_capture), ns)
-    return ns["_capture"](hou, camera_path, frame, *resolution, MAX_BYTES)
+    return ns["_capture"](hou, camera_path, frame, *resolution, MAX_BYTES, backfacecull)
 
 
-def _capture(hou, camera_path, frame, width, height, limit):
+def _capture(hou, camera_path, frame, width, height, limit, backfacecull=True):
     import os
     import tempfile
 
@@ -33,7 +33,10 @@ def _capture(hou, camera_path, frame, width, height, limit):
             rop = out.createNode("opengl")
             try:
                 rop.parm("trange").set(0)
-                rop.parm("backfacecull").set(1)
+                culling = rop.parm("backfacecull")
+                culling.set(int(backfacecull))
+                if culling.evalAsInt() != int(backfacecull):
+                    raise ValueError("OpenGL backface culling mismatch")
                 binding = rop.parm("camera")
                 binding.set(camera_path)
                 resolved = binding.evalAsNode()
