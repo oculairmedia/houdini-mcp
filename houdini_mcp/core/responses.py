@@ -288,6 +288,10 @@ def apply_response_cap(
         "warning",
         "message",
     ]
+    if data.get("basis") == "primitive_histogram":
+        essential_fields.extend(
+            ["basis", "attribute", "primitive_delta", "snapshots", "change_count"]
+        )
     for field in essential_fields:
         if field in data:
             result[field] = data[field]
