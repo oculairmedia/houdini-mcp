@@ -78,6 +78,47 @@ async def find_error_nodes(
     return apply_response_cap(result)
 
 
+def construction_report(node_path, origin, step, count, tolerance, host, port):
+    import hashlib
+    import json
+
+    from .core.construction import check_sites, expected_sites
+
+    if not node_path.startswith("/"):
+        raise ValueError("Expected absolute marker SOP path")
+    sites = expected_sites(origin, step, count, tolerance)
+    hou = ensure_connected(host, port)
+    result = {"node_path": node_path, "frame": None, "space": "SOP-local", "tolerance": tolerance}
+    try:
+        frame = hou.frame()
+        result["frame"] = frame
+        node = hou.node(node_path)
+        if not isinstance(node, hou.SopNode) or node.path() != node_path:
+            return {**result, "status": "unknown", "reason": "Missing marker SOP"}
+        source = node.geometryAtFrame(frame)
+        if source is None or node.errors():
+            return {**result, "status": "unknown", "reason": "Failed marker cook"}
+        geo = source.freeze()
+        size = geo.intrinsicValue("pointcount")
+        if size > 10000 or size * count > 1000000:
+            return {**result, "status": "unknown", "reason": "Marker comparison budget exceeded"}
+        positions = tuple(geo.pointFloatAttribValues("P"))
+        if len(positions) != size * 3 or hou.frame() != frame:
+            return {**result, "status": "unknown", "reason": "Incomplete or stale marker data"}
+    except Exception as exc:
+        return {
+            **result,
+            "status": "unknown",
+            "reason": f"Marker snapshot failed: {type(exc).__name__}",
+        }
+    try:
+        report = check_sites(sites, positions, tolerance)
+    except ValueError as exc:
+        return {**result, "status": "unknown", "reason": str(exc)}
+    result["positions_sha256"] = hashlib.sha256(json.dumps(positions).encode()).hexdigest()
+    return {**result, **report}
+
+
 def geometry_census(
     paths: list[str], attribute: str | None, host: str, port: int
 ) -> dict[str, Any]:
@@ -93,6 +134,41 @@ def geometry_census(
     successes = sum(row["status"] == "success" for row in rows)
     status = "success" if successes == len(paths) else "partial" if successes else "error"
     return apply_response_cap({"status": status, "nodes": rows})
+
+
+def output_completeness(
+    node_path: str, required: dict[str, int], attribute: str, host: str, port: int
+) -> dict[str, Any]:
+    if not 1 <= len(required) <= 64 or any(
+        not name.strip() or len(name) > 128 or type(count) is not int or not 1 <= count <= 1000000
+        for name, count in required.items()
+    ):
+        raise ValueError(
+            "Expected 1-64 component labels with positive primitive minima up to one million"
+        )
+    report = geometry_census([node_path], attribute, host, port)
+    result = {"node_path": node_path, "attribute": attribute, "basis": "primitive_label_counts"}
+    rows = report.get("nodes", [])
+    if len(rows) != 1 or report.get("nodes_truncated") or rows[0].get("status") != "success":
+        reason = rows[0].get("message") if rows else None
+        return {**result, "status": "unknown", "reason": reason or "Incomplete census"}
+    row = rows[0]
+    counts = row["counts_by_prim_attribute"][attribute]
+    checks = [
+        {
+            "component": name,
+            "minimum": minimum,
+            "actual": counts.get(name, 0),
+            "status": "pass" if counts.get(name, 0) >= minimum else "fail",
+        }
+        for name, minimum in required.items()
+    ]
+    # Keep missing components visible when the response cap retains only a prefix.
+    checks.sort(key=lambda check: check["status"] != "fail")
+    status = checks[0]["status"]
+    return apply_response_cap(
+        {**result, "status": status, "primitive_count": row["primitive_count"], "items": checks}
+    )
 
 
 async def get_geo_summary(
@@ -289,6 +365,36 @@ def render_camera(
         "format": "png",
         "sha256": hashlib.sha256(data).hexdigest(),
     }, data
+
+
+def inspect_visual(
+    camera_paths: list[str], frame: int, resolution: list[int], host: str, port: int
+):
+    from .core.camera import validate_capture
+
+    if not 2 <= len(camera_paths) <= 4 or len(set(camera_paths)) != len(camera_paths):
+        raise ValueError("Expected 2-4 distinct OBJ camera paths")
+    for path in camera_paths:
+        validate_capture(path, frame, resolution)
+    if resolution[0] * resolution[1] * len(camera_paths) * 2 > 4_000_000:
+        raise ValueError("Paired review exceeds four million pixels")
+
+    hou = ensure_connected(host, port)
+    scene = hou.hipFile.path()
+    captures = []
+    remaining = 12_000_000
+    for path in camera_paths:
+        for cull in (True, False):
+            if ensure_connected(host, port) is not hou or hou.hipFile.path() != scene:
+                raise RuntimeError("Session or HIP changed during visual review")
+            metadata, data = render_camera(path, frame, resolution, host, port, backfacecull=cull)
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("Paired PNGs exceed twelve million bytes")
+            captures.append((metadata, data))
+    if ensure_connected(host, port) is not hou or hou.hipFile.path() != scene:
+        raise RuntimeError("Session or HIP changed during visual review")
+    return captures
 
 
 def prepare_line_patch(

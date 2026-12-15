@@ -296,6 +296,21 @@ def patch_parameter_lines(
 
 
 @mcp.tool
+def analyze_construction(
+    node_path: str, origin: list[float], step: list[float], count: StrictInt, tolerance: float
+) -> dict[str, Any]:
+    """Check a linear pattern using a SOP with one point per construction marker.
+
+    Site i is origin + i * step, starting at zero. Supply 2-4096 sites and a
+    SOP-local tolerance below half the pitch. Reports up to 16 misplaced,
+    duplicate or missing markers. Does not infer parts from mesh vertices.
+    """
+    return application.construction_report(
+        node_path, origin, step, count, tolerance, HOUDINI_HOST, HOUDINI_PORT
+    )
+
+
+@mcp.tool
 def get_node_info(
     node_path: str,
     include_params: bool = True,
@@ -615,6 +630,30 @@ def render_camera(
         backfacecull=backfacecull,
     )
     return [json.dumps(metadata), Image(data=data, format="png")]
+
+
+@mcp.tool
+def inspect_visual(
+    camera_paths: list[str], frame: StrictInt, resolution: list[StrictInt] | None = None
+):
+    """Review 2-4 existing OBJ cameras, culled then two-sided for each camera.
+
+    Returns a JSON manifest and ordered PNGs. Default 800x450. Sequential captures
+    are not an atomic snapshot. Inspect differences; they are not a winding verdict.
+    """
+    import json
+
+    from fastmcp.utilities.types import Image
+
+    captures = application.inspect_visual(
+        camera_paths,
+        frame,
+        [800, 450] if resolution is None else resolution,
+        HOUDINI_HOST,
+        HOUDINI_PORT,
+    )
+    manifest = {"status": "review_required", "captures": [metadata for metadata, _ in captures]}
+    return [json.dumps(manifest), *(Image(data=data, format="png") for _, data in captures)]
 
 
 @mcp.tool
@@ -1056,6 +1095,25 @@ def compare_asset_versions(
 
 
 @mcp.tool
+def validate_motion(
+    node_path: str,
+    frames: list[StrictInt],
+    max_distance_per_frame: float,
+    loop_tolerance: float | None = None,
+) -> dict[str, Any]:
+    """Check stable integer point IDs and SOP-local displacement at 2-64 increasing frames.
+
+    Optionally compare first and last positions; include the repeated endpoint for a loop.
+    This samples markers, not swept collision or motion between samples.
+    """
+    from .motion import validate
+
+    return validate(
+        node_path, frames, max_distance_per_frame, loop_tolerance, HOUDINI_HOST, HOUDINI_PORT
+    )
+
+
+@mcp.tool
 def get_parameter_schema(
     node_path: str, parm_name: str | None = None, max_parms: int = 100
 ) -> dict[str, Any]:
@@ -1119,6 +1177,38 @@ def render_face_diagnostic(
 
 
 @mcp.tool
+def define_assembly_contract(contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate and return reusable contact rules, not stored on the scene.
+
+    Each rule specifies absolute SOP paths a and b and either max_gap for required
+    contact or min_clearance for required separation, in shared SOP-local units.
+    """
+    from .assembly import contract
+
+    return contract(contacts)
+
+
+@mcp.tool
+def validate_assembly(contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Check 1-32 contract rules on same-network polygon SOPs at the current frame.
+
+    Measures minimum surface distance, not volume containment, load-bearing support
+    or penetration depth. surfaces_meet means zero computed distance, including
+    touching. confirmed_groups use passing max_gap rules only; unknown_rule_indices
+    are zero-based. Unknown is not a pass. Budget: one million triangle pairs.
+    """
+    from .assembly import validate
+
+    return validate(contacts, HOUDINI_HOST, HOUDINI_PORT)
+
+
+@mcp.tool
+def analyze_contacts(a: str, b: str, max_gap: float = 0.0) -> dict[str, Any]:
+    """Measure a pair's surface gap and closest points in shared SOP-local coordinates."""
+    return validate_assembly([{"a": a, "b": b, "max_gap": max_gap}])
+
+
+@mcp.tool
 def validate_geometry(
     node_paths: list[str], require_outward: bool = False, split_by_input: bool = False
 ) -> dict[str, Any]:
@@ -1143,6 +1233,21 @@ def validate_geometry(
         HOUDINI_PORT,
         require_outward=require_outward,
         split_by_input=split_by_input,
+    )
+
+
+@mcp.tool
+def validate_output_completeness(
+    node_path: str, required: dict[str, StrictInt], attribute: str = "name"
+) -> dict[str, Any]:
+    """Check expected component labels on a final SOP, e.g. required={"stock": 8, "canvas": 1}.
+
+    Values are minimum primitive counts, not instance counts. Use a scalar string
+    primitive attribute that survives the merge. Missing labels fail; unavailable
+    attributes or failed cooks are unknown. Does not establish physical attachment.
+    """
+    return application.output_completeness(
+        node_path, required, attribute, HOUDINI_HOST, HOUDINI_PORT
     )
 
 
@@ -1228,8 +1333,12 @@ async def get_geo_summary(
         return application.geometry_census(
             node_paths, counts_by_prim_attribute, HOUDINI_HOST, HOUDINI_PORT
         )
-    if node_path is None or counts_by_prim_attribute is not None:
-        raise ValueError("Provide node_path or use node_paths for an attribute census")
+    if counts_by_prim_attribute is not None:
+        raise ValueError(
+            "counts_by_prim_attribute requires batch mode: use node_paths=[path] instead of node_path"
+        )
+    if node_path is None:
+        raise ValueError("Provide node_path or node_paths")
     return await application.get_geo_summary(
         node_path,
         max_sample_points,

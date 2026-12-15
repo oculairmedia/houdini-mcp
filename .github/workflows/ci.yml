@@ -22,7 +22,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest tests/test_companion_review_regressions.py -k descriptor --no-cov
+      - name: Check Windows contract reads and listener port collisions
+        run: python -X utf8=0 -m pytest tests/test_tool_contracts.py tests/plugin/test_remote_listener_failures.py::TestBindFailure --no-cov
+      - name: Run Windows companion contracts, including descriptor regressions
+        run: python -X utf8 -m pytest tests -k companion -m "not integration and not performance" --no-cov
 
   publish-main:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
