@@ -81,6 +81,14 @@ def test_read_exception_is_unknown(scene, stage):
     assert "positions_sha256" not in result
 
 
+def test_relative_marker_path_rejected_before_rpc(monkeypatch):
+    connect = Mock()
+    monkeypatch.setattr(application, "ensure_connected", connect)
+    with pytest.raises(ValueError, match="absolute marker SOP path"):
+        server.analyze_construction("markers", [0, 0, 0], [1, 0, 0], 3, 0.01)
+    connect.assert_not_called()
+
+
 def test_invalid_patterns_and_limit():
     for step in ([0, 0, 0], [1, 0], [float("nan"), 0, 0], [1e308, 0, 0]):
         with pytest.raises(ValueError):
