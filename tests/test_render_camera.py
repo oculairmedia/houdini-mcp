@@ -65,6 +65,43 @@ def scene(monkeypatch):
     cam.parm.assert_not_called()
 
 
+def test_disconnect_before_capture(monkeypatch):
+    monkeypatch.setattr(application, "ensure_connected", lambda *_: object())
+    monkeypatch.setattr(connection, "get_connection", lambda: None)
+    with pytest.raises(RuntimeError, match="disconnected"):
+        application.render_camera(CAM, 16, [64, 64], "localhost", 18811)
+
+
+@pytest.mark.parametrize("missing", [CAM, "/out"])
+def test_missing_capture_context(missing):
+    hou = MagicMock()
+    cam = MagicMock()
+    cam.path.return_value = CAM
+    cam.type().name.return_value = "cam"
+    cam.type().category.return_value = hou.objNodeTypeCategory()
+    hou.node.side_effect = lambda path: None if path == missing else cam
+    with pytest.raises(ValueError, match="OBJ camera|Missing /out"):
+        _capture(hou, CAM, 16, 64, 64, MAX_BYTES)
+    hou.undos.disabler.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        b"not PNG",
+        PNG[:-1] + b"\x00",
+        PNG[:8] + PNG[33:],
+        PNG[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 1)) + PNG[33:],
+        PNG[:-12] + chunk(b"tEXt", b"key\x00value") + PNG[33:],
+        PNG + b"trailing bytes",
+        PNG[:-12],
+    ],
+)
+def test_reject_invalid_png_structure(invalid):
+    with pytest.raises(ValueError, match="PNG"):
+        validate_png(invalid, [64, 64])
+
+
 def test_host_capture_cleanup(scene):
     hou, rop = scene
     assert _capture(hou, CAM, 16, 64, 64, MAX_BYTES) == PNG
