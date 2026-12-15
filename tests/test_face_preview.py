@@ -154,6 +154,21 @@ async def test_facing_report(scene, monkeypatch, profile, sign, cull, pct, verdi
     assert bool(report["visible_pixels"]) == (pct is not None)
 
 
+@pytest.mark.parametrize("sign,cull", [(1, False), (-1, False), (-1, True)])
+def test_report_matches_rendered_pixels(scene, sign, cull):
+    scene.face.normal.return_value.dot.return_value = sign
+    args = (scene.hou, "/obj/sop", None, "front", cull)
+    text, png = draw(*args, report=True)
+    assert draw(*args) == png
+    pixels = zlib.decompress(png[png.index(b"IDAT") + 4 :])
+    teal = pixels.count(bytes((56, 210, 185)))
+    coral = pixels.count(bytes((255, 87, 68)))
+    report = json.loads(text)
+    assert report["visible_pixels"] == teal + coral
+    assert report["facing_pixels"] == teal
+    assert report["facing_pct"] == (100 * teal / (teal + coral) if teal + coral else None)
+
+
 def test_report_counts_only_nearest_pixels(scene):
     points = [SimpleNamespace(number=lambda i=i: i) for i in range(3, 6)]
     near = SimpleNamespace(points=lambda: points, isClosed=lambda: True, normal=Mock())
