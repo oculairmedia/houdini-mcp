@@ -1,5 +1,6 @@
 """PR #60: run alone against a fresh, disposable Houdini GUI with undo enabled.
 
+Run one case per fresh GUI: select with -k create or -k parameter.
 Launch only that Houdini process with HOUDINI_WINDMILL_TOKEN set to a fresh UUID.
 Give pytest the same token, HOUDINI_WINDMILL_HOST (literal IPv4 address),
 HOUDINI_WINDMILL_PORT (non-default hrpyc port), and HOUDINI_WINDMILL_LIVE=1.
@@ -15,7 +16,8 @@ import pytest
 
 @pytest.mark.integration
 @pytest.mark.skipif(os.getenv("HOUDINI_WINDMILL_LIVE") != "1", reason="disposable Houdini only")
-def test_live_windmill_undo(monkeypatch, tmp_path):
+@pytest.mark.parametrize("operation", ["create", "parameter"])
+def test_live_windmill_undo(monkeypatch, tmp_path, operation):
     from houdini_mcp import connection, server, transaction_runtime
 
     host = str(IPv4Address(os.environ["HOUDINI_WINDMILL_HOST"]))
@@ -46,18 +48,29 @@ def test_live_windmill_undo(monkeypatch, tmp_path):
             path = fixture.path()
             before = fixture.parm("tx").eval()
             labels = tuple(hou.undos.undoLabels())
-            edited = server.execute_code(f"hou.node({path!r}).parm('tx').set({before + 3.5})")
+            created_path = "/obj/windmill_undo_geo"
+            assert hou.node(created_path) is None
+            code = (
+                "hou.node('/obj').createNode('geo', 'windmill_undo_geo')"
+                if operation == "create"
+                else f"hou.node({path!r}).parm('tx').set({before + 3.5})"
+            )
+            edited = server.execute_code(code)
             assert edited["status"] == "success", edited
             receipt = edited["_transaction"]
             assert receipt["transaction_result"] == "committed"
             transaction_id = receipt["transaction_id"]
             assert hou.undos.undoLabels()[0] == f"Houdini MCP {transaction_id}"
-            assert hou.node(path).parm("tx").eval() == before + 3.5
+            if operation == "create":
+                assert hou.node(created_path) is not None
+            else:
+                assert hou.node(path).parm("tx").eval() == before + 3.5
 
             undone = server.undo_last_agent_action()
             assert undone["status"] == "success", undone
             assert undone["_transaction"]["transaction_id"] == transaction_id
             assert undone["_transaction"]["transaction_result"] == "undone"
+            assert hou.node(created_path) is None
             assert hou.node(path).parm("tx").eval() == before
             assert tuple(hou.undos.undoLabels()) == labels
         finally:

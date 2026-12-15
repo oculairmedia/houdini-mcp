@@ -161,6 +161,10 @@ def bulk_execution(host: str, port: int, hou: Any, receipt: dict[str, Any]) -> I
         manager = transaction_manager(host, port)
         if manager.hou is not hou:
             raise TransactionConflict("Connection replaced before code execution")
+        recording = getattr(hou.undos, "areEnabled", None)
+        if recording is not None and not recording():
+            receipt.update(outcome="not_applied", undo_available=False)
+            raise TransactionConflict("Houdini undo recording is disabled; code was not run")
         tx = manager.begin(
             ["execute_code"],
             policy=TransactionPolicy.UNDOABLE,

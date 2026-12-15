@@ -48,6 +48,17 @@ def test_untracked_bulk_edit_blocks_older_undo(mock_connection, tmp_path, monkey
     assert mock_connection.undos.performed_undos == 0
 
 
+def test_disabled_undo_blocks_bulk_before_execution(mock_connection, monkeypatch):
+    monkeypatch.setattr(mock_connection.undos, "areEnabled", lambda: False, raising=False)
+    root = mock_connection.node("/obj")
+    before = list(root.children())
+    result = server.execute_code("hou.node('/obj').createNode('geo','untracked')")
+    assert result["status"] == "error"
+    assert result["outcome"] == "not_applied"
+    assert root.children() == before
+    assert mock_connection.undos.performed_undos == 0
+
+
 def test_bulk_edit_uses_named_undo_and_audit(mock_connection, tmp_path, monkeypatch):
     audit = tmp_path / "audit"
     monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(audit))
