@@ -78,6 +78,47 @@ async def find_error_nodes(
     return apply_response_cap(result)
 
 
+def construction_report(node_path, origin, step, count, tolerance, host, port):
+    import hashlib
+    import json
+
+    from .core.construction import check_sites, expected_sites
+
+    if not node_path.startswith("/"):
+        raise ValueError("Expected absolute marker SOP path")
+    sites = expected_sites(origin, step, count, tolerance)
+    hou = ensure_connected(host, port)
+    result = {"node_path": node_path, "frame": None, "space": "SOP-local", "tolerance": tolerance}
+    try:
+        frame = hou.frame()
+        result["frame"] = frame
+        node = hou.node(node_path)
+        if not isinstance(node, hou.SopNode) or node.path() != node_path:
+            return {**result, "status": "unknown", "reason": "Missing marker SOP"}
+        source = node.geometryAtFrame(frame)
+        if source is None or node.errors():
+            return {**result, "status": "unknown", "reason": "Failed marker cook"}
+        geo = source.freeze()
+        size = geo.intrinsicValue("pointcount")
+        if size > 10000 or size * count > 1000000:
+            return {**result, "status": "unknown", "reason": "Marker comparison budget exceeded"}
+        positions = tuple(geo.pointFloatAttribValues("P"))
+        if len(positions) != size * 3 or hou.frame() != frame:
+            return {**result, "status": "unknown", "reason": "Incomplete or stale marker data"}
+    except Exception as exc:
+        return {
+            **result,
+            "status": "unknown",
+            "reason": f"Marker snapshot failed: {type(exc).__name__}",
+        }
+    try:
+        report = check_sites(sites, positions, tolerance)
+    except ValueError as exc:
+        return {**result, "status": "unknown", "reason": str(exc)}
+    result["positions_sha256"] = hashlib.sha256(json.dumps(positions).encode()).hexdigest()
+    return {**result, **report}
+
+
 def geometry_census(
     paths: list[str], attribute: str | None, host: str, port: int
 ) -> dict[str, Any]:
