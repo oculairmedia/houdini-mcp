@@ -75,6 +75,8 @@ def test_noop_audit_entries_do_not_shadow_real_undo(actions):
             assert transaction.record.result == ("committed" if changed else "no_undo_entry")
             if changed:
                 expected.append(transaction.record.transaction_id)
+            else:
+                expected.clear()
         for transaction_id in reversed(expected):
             assert manager.undo_last_agent_action().transaction_id == transaction_id
         rows = [json.loads(line) for line in manager.audit_path.read_text().splitlines()]
@@ -83,4 +85,4 @@ def test_noop_audit_entries_do_not_shadow_real_undo(actions):
             "committed" if changed else "no_undo_entry" for changed in actions
         ]
         assert all(row["result"] == "undone" for row in rows[len(actions) :])
-        assert not undos.labels
+        assert len(undos.labels) == sum(actions) - len(expected)

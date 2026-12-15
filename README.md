@@ -233,7 +233,15 @@ fails after a tool returns success, inspect the scene before retrying: the edit 
 already be present. New nodes use native placement, not a full network relayout.
 The signature ignores position and color. Never retry an uncertain write blindly.
 
-Outside this wrapper: `execute_code`, `load_scene`, `new_scene`, `save_scene`,
+For normal and privileged MCP `execute_code`, the execution worker owns a named
+undo group and audit receipt. Only edits recorded by Houdini can be undone;
+external effects are not rolled back. A timed-out worker may still be running.
+Do not replay its code. Unscoped verification checks a 250 ms cooperative budget;
+a blocking HOM call can exceed it. `incomplete:budget` prevents automatic undo.
+Bulk code must explicitly call `parent.layoutChildren(items=created_nodes)`
+for its own new nodes (skip the call if the list is empty).
+
+Outside this wrapper: `load_scene`, `new_scene`, `save_scene`,
 `create_render_node`, `set_render_settings`, `render_quad_view`, `render_viewport`,
 `capture_multiple_panes` and `capture_pane_screenshot`. Do not assume these
 operations or their filesystem effects can be undone through this API.
@@ -319,6 +327,7 @@ Environment variables:
 |----------|---------|-------------|
 | `HOUDINI_HOST` | `localhost` | Houdini machine IP/hostname |
 | `HOUDINI_PORT` | `18811` | hrpyc server port |
+| `HOUDINI_RPC_TIMEOUT` | `30` | Positive finite seconds per synchronous RPC, applied at connection time. Separate from the Python worker timeout. |
 | `HOUDINI_ART_REVIEW` | unset | Trusted local folder for paired renders and the art direction brief |
 | `HOUDINI_BACKEND` | `direct` | Full companion replacement is rejected until all routes are implemented |
 | `HOUDINI_COMPANION_TOOLS` | `0` | Set to `1` to register separate companion tools |
@@ -353,6 +362,14 @@ Discovery is not an access control: keep `full` for clients that must approve
 each named tool separately. Read `houdini://docs/index` for offline help status.
 
 ## Tool Categories
+
+`MCP_TOOL_PROFILE=search` exposes three entry points; `full` lists the core tools directly. A timeout does not cancel a remote write. For `retry_safe: false`, inspect the scene before retrying. `phase: post_write_verification` means the operation returned success but its result could not be confirmed. `outcome: not_applied` means validation stopped the operation before a write.
+
+| Tool | Purpose |
+|---|---|
+| `manage_cache` | Inspect cache `stats`, `warmup` or `invalidate` using `action`. |
+
+If Houdini does not record an undo entry, the edit may still have applied. Check `undo_warning` before retrying. Agent undo refuses to cross an unverified transaction.
 
 Use `python -m houdini_mcp.doctor --geometry` to check the configured live
 session with detached box and reverse SOP verbs. The expected signed volumes

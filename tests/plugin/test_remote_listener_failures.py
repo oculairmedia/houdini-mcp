@@ -20,6 +20,26 @@ from houdini_mcp_plugin.listener import (
 
 
 class TestBindFailure:
+    @pytest.mark.parametrize("code", [10013, 10048])
+    def test_winsock_collision(self, fake_hrpyc, fake_hou, monkeypatch, code):
+        listener = RemoteListener(hrpyc=fake_hrpyc, hou=fake_hou)
+        build = listener._build_server
+        ports = []
+
+        def bind(module, cfg, policy):
+            ports.append(cfg.port)
+            if cfg.port:
+                raise OSError(code, "occupied")
+            return build(module, cfg, policy)
+
+        monkeypatch.setattr(listener, "_build_server", bind)
+        try:
+            result = listener.start(ListenerConfig(host="127.0.0.1", port=18811))
+            assert result["status"] == "success" and result["bound_port"] > 0
+            assert ports == [18811, 0]
+        finally:
+            listener.stop()
+
     def test_default_collision_selects_actual_port(self, monkeypatch, fake_hrpyc, fake_hou):
         with socket.socket() as holder:
             holder.bind(("127.0.0.1", 0))

@@ -188,6 +188,7 @@ def execute_code(
     policy: str = DEFAULT_POLICY,
     *,
     _trusted_internal_heavy_geometry: bool = False,
+    _track_bulk: bool = False,
 ) -> dict[str, Any]:
     """
     Execute Python code in Houdini with policy-gated safety rails.
@@ -466,8 +467,28 @@ def execute_code(
     stderr_capture = StringIO()
     exec_exception: list[Exception | None] = [None]
     exec_traceback: list[str] = [""]
+    receipt: dict[str, Any] = {}
 
     def run_code() -> None:
+        if _track_bulk:
+            from ..transaction_runtime import bulk_execution
+
+            try:
+                with bulk_execution(host, port, hou, receipt):
+                    _run_code_thread(
+                        compiled,
+                        hou,
+                        stdout_capture,
+                        stderr_capture,
+                        exec_exception,
+                        exec_traceback,
+                    )
+                    if exec_exception[0] is not None:
+                        raise exec_exception[0]
+            except Exception as error:
+                exec_exception[0] = error
+                exec_traceback[0] = traceback.format_exc()
+            return
         # Never retry user code if the undo context fails: __exit__ may raise
         # after the body already mutated the scene, so fallback would execute it
         # twice. Fail closed and surface the context error instead.
@@ -533,6 +554,8 @@ def execute_code(
                 max_stderr_size,
             ),
             "timeout": timeout,
+            "retry_safe": False,
+            "outcome": "unknown_consistency",
             "warning": warning,
             "rollback": {
                 "attempted": rollback_attempted,
@@ -573,6 +596,7 @@ def execute_code(
     # --- Exception during execution -----------------------------------------
     if exec_exception[0] is not None:
         error_result: dict[str, Any] = {
+            **receipt,
             "status": "error",
             "message": str(exec_exception[0]),
             "traceback": exec_traceback[0],
@@ -589,6 +613,7 @@ def execute_code(
 
     # --- Success -------------------------------------------------------------
     result = {
+        **receipt,
         "status": "success",
         **_output_fields(
             stdout_capture.getvalue(),

@@ -10,6 +10,7 @@ This module provides tools for managing Houdini nodes:
 """
 
 import logging
+from difflib import get_close_matches
 from typing import Any
 
 from ._common import (
@@ -17,6 +18,7 @@ from ._common import (
     _json_safe_hou_value,
     ensure_connected,
     handle_connection_errors,
+    is_connection_error,
     paginate_list,
 )
 from .cache import node_type_cache
@@ -88,7 +90,24 @@ def create_node(
     if parent is None:
         return {"status": "error", "message": f"Parent node not found: {parent_path}"}
 
-    node = parent.createNode(node_type, name) if name else parent.createNode(node_type)
+    try:
+        node = parent.createNode(node_type, name) if name else parent.createNode(node_type)
+    except Exception as exc:
+        if is_connection_error(exc):
+            raise
+        if "invalid node type" not in str(exc).lower() or len(node_type) > 128:
+            raise
+        result = {"status": "error", "message": str(exc), "outcome": "not_applied"}
+        try:
+            candidates = parent.childTypeCategory().nodeTypes().keys()
+            matches = get_close_matches(node_type, candidates, n=3, cutoff=0.65)
+            if matches:
+                result["suggestions"] = matches
+        except Exception as hint_error:
+            if is_connection_error(hint_error):
+                raise
+            logger.debug("Node type hints unavailable", exc_info=True)
+        return result
     # Move only this node, never rearrange the artist's existing network.
     if hasattr(node, "moveToGoodPosition"):
         node.moveToGoodPosition(move_inputs=False, move_outputs=False)

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed / breaking
+
+- Python 3.11+ is required. FastMCP 4.2.9 and MCP SDK 2.3.0 replace the older stack.
+- `MCP_TOOL_PROFILE=search` exposes three entry points instead of 45 direct tools. Set `MCP_TOOL_PROFILE=full` and reconnect for the full catalog.
+
 ### Added
 
 - **Remote hrpyc listener activation** (`houdini_mcp_plugin.listener`): the

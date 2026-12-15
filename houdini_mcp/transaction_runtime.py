@@ -18,6 +18,7 @@ from .tools.transactions import (
     RollbackConflict,
     TransactionConflict,
     TransactionManager,
+    TransactionPolicy,
     TransactionRecord,
 )
 
@@ -102,6 +103,16 @@ def transaction_manager(host: str, port: int) -> TransactionManager:
         return _manager
 
 
+def _attach_receipt(result: dict[str, Any], record: TransactionRecord) -> None:
+    result["_transaction"] = _record_metadata(record)
+    if record.result == "no_undo_entry":
+        result.update(
+            retry_safe=False,
+            undo_available=False,
+            undo_warning="Edit may have applied without an undo entry. Inspect the scene before retrying.",
+        )
+
+
 def _record_metadata(record: TransactionRecord) -> dict[str, Any]:
     return {
         "transaction_id": record.transaction_id,
@@ -134,11 +145,43 @@ def transactional_tool(
         ) as transaction:
             result: dict[str, Any] = {}
             yield result
+            if result.get("status") == "error" and result.get("outcome") == "not_applied":
+                transaction.record.result = "not_applied"
             if tool == "create_node" and result.get("node_path"):
                 transaction.record.affected_paths.append(result["node_path"])
             if tool == "create_material" and result.get("material_path"):
                 transaction.record.affected_paths.append(result["material_path"])
-        result["_transaction"] = _record_metadata(transaction.record)
+        _attach_receipt(result, transaction.record)
+
+
+@contextmanager
+def bulk_execution(host: str, port: int, hou: Any, receipt: dict[str, Any]) -> Iterator[None]:
+    """The worker owns the lock and undo group even if the caller times out."""
+    with _exclusive(wait=False, operation="execute_code"):
+        manager = transaction_manager(host, port)
+        if manager.hou is not hou:
+            raise TransactionConflict("Connection replaced before code execution")
+        recording = getattr(hou.undos, "areEnabled", None)
+        if recording is not None and not recording():
+            receipt.update(outcome="not_applied", undo_available=False)
+            raise TransactionConflict("Houdini undo recording is disabled; code was not run")
+        tx = manager.begin(
+            ["execute_code"],
+            policy=TransactionPolicy.UNDOABLE,
+            caller="mcp-agent",
+            session_id="mcp",
+        )
+        try:
+            with tx:
+                tx.add_external_side_effect(
+                    "Only Houdini undoable edits are covered; external effects are not reversible"
+                )
+                yield
+        except BaseException:
+            receipt.update(retry_safe=False, outcome=tx.record.result)
+            raise
+        finally:
+            _attach_receipt(receipt, tx.record)
 
 
 class TransactionConnectionLoss(RuntimeError):
@@ -167,6 +210,9 @@ def run_transactional(
             tool, host=host, port=port, affected_paths=affected_paths
         ) as container:
             result = operation()
+            if result.get("status") == "error" and result.get("outcome") == "not_applied":
+                container.update(result)
+                return container
             if result.get("status") in {"error", "partial"}:
                 raise ToolResultError(result)
             container.update(result)

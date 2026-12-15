@@ -197,7 +197,26 @@ def test_failed_tool_never_undoes_artist_edit(mock_connection, tmp_path, monkeyp
     assert tx.history[-1].result == "unknown_consistency"
 
 
-def test_empty_group_does_not_shadow_previous_edit(mock_connection, tmp_path, monkeypatch):
+def test_failed_label_read_blocks_older_undo(mock_connection, tmp_path, monkeypatch):
+    tx = manager(mock_connection, tmp_path, lambda: "scene")
+    with tx.begin(["create_node"]) as first:
+        pass
+
+    def unavailable():
+        raise TimeoutError("label read failed")
+
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", unavailable)
+    with pytest.raises(TimeoutError), tx.begin(["create_node"]) as second:
+        pass
+    assert tx.history[-1] is second.record
+    assert second.record.result == "unknown_consistency"
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda: [first.record.undo_label])
+    with pytest.raises(TransactionConflict, match="unverified"):
+        tx.undo_last_agent_action()
+    assert mock_connection.undos.performed_undos == 0
+
+
+def test_missing_label_blocks_undo_of_previous_edit(mock_connection, tmp_path, monkeypatch):
     tx = manager(mock_connection, tmp_path, lambda: "scene")
     with tx.begin(["create_node"]) as edit:
         pass
@@ -205,7 +224,9 @@ def test_empty_group_does_not_shadow_previous_edit(mock_connection, tmp_path, mo
     with tx.begin(["layout_children"]) as empty:
         pass
     assert empty.record.result == "no_undo_entry"
-    assert tx.undo_last_agent_action() is edit.record
+    with pytest.raises(TransactionConflict, match="unverified"):
+        tx.undo_last_agent_action()
+    assert mock_connection.undos.performed_undos == 0
 
 
 def test_failed_group_close_releases_lock(mock_connection, tmp_path, monkeypatch):

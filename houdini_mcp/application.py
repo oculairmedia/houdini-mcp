@@ -41,6 +41,7 @@ def execute_code(
             allow_dangerous=allow_dangerous,
             allow_heavy_geometry=allow_heavy_geometry,
             policy=policy,
+            **({"_track_bulk": True} if policy != "read-only" else {}),
             host=host,
             port=port,
         )
