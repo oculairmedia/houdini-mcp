@@ -37,6 +37,31 @@ def geo(monkeypatch):
     return frozen
 
 
+def test_output_defect_and_repair(geo):
+    required = {"stock": 2, "canvas": 1}
+    geo.primStringAttribValues.return_value = ("stock", "stock", "stock")
+    result = server.validate_output_completeness("/a", required)
+    assert result["status"] == "fail"
+    assert result["items"][0] == {
+        "component": "canvas",
+        "minimum": 1,
+        "actual": 0,
+        "status": "fail",
+    }
+    geo.primStringAttribValues.return_value = ("stock", "stock", "canvas")
+    assert server.validate_output_completeness("/a", required)["status"] == "pass"
+    assert server.validate_output_completeness("/a", {"stock": 3})["status"] == "fail"
+    assert server.validate_output_completeness("/bad", required)["status"] == "unknown"
+    geo.findPrimAttrib.return_value = None
+    assert server.validate_output_completeness("/a", required)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("required", [{}, {"": 1}, {"stock": 0}, {"stock": True}])
+def test_invalid_output_contract(required):
+    with pytest.raises(ValueError):
+        server.validate_output_completeness("/a", required)
+
+
 def test_collect_order_and_failed_cooks(geo):
     hou = application.ensure_connected("localhost", 18811)
     paths = ("/missing", "/a", "/bad", "/a")
