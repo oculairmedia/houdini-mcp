@@ -633,6 +633,30 @@ def render_camera(
 
 
 @mcp.tool
+def inspect_visual(
+    camera_paths: list[str], frame: StrictInt, resolution: list[StrictInt] | None = None
+):
+    """Review 2-4 existing OBJ cameras, culled then two-sided for each camera.
+
+    Returns a JSON manifest and ordered PNGs. Default 800x450. Sequential captures
+    are not an atomic snapshot. Inspect differences; they are not a winding verdict.
+    """
+    import json
+
+    from fastmcp.utilities.types import Image
+
+    captures = application.inspect_visual(
+        camera_paths,
+        frame,
+        [800, 450] if resolution is None else resolution,
+        HOUDINI_HOST,
+        HOUDINI_PORT,
+    )
+    manifest = {"status": "review_required", "captures": [metadata for metadata, _ in captures]}
+    return [json.dumps(manifest), *(Image(data=data, format="png") for _, data in captures)]
+
+
+@mcp.tool
 def render_viewport(
     camera_position: list[float] | None = None,
     camera_rotation: list[float] | None = None,
