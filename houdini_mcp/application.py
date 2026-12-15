@@ -291,6 +291,36 @@ def render_camera(
     }, data
 
 
+def inspect_visual(
+    camera_paths: list[str], frame: int, resolution: list[int], host: str, port: int
+):
+    from .core.camera import validate_capture
+
+    if not 2 <= len(camera_paths) <= 4 or len(set(camera_paths)) != len(camera_paths):
+        raise ValueError("Expected 2-4 distinct OBJ camera paths")
+    for path in camera_paths:
+        validate_capture(path, frame, resolution)
+    if resolution[0] * resolution[1] * len(camera_paths) * 2 > 4_000_000:
+        raise ValueError("Paired review exceeds four million pixels")
+
+    hou = ensure_connected(host, port)
+    scene = hou.hipFile.path()
+    captures = []
+    remaining = 12_000_000
+    for path in camera_paths:
+        for cull in (True, False):
+            if ensure_connected(host, port) is not hou or hou.hipFile.path() != scene:
+                raise RuntimeError("Session or HIP changed during visual review")
+            metadata, data = render_camera(path, frame, resolution, host, port, backfacecull=cull)
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("Paired PNGs exceed twelve million bytes")
+            captures.append((metadata, data))
+    if ensure_connected(host, port) is not hou or hou.hipFile.path() != scene:
+        raise RuntimeError("Session or HIP changed during visual review")
+    return captures
+
+
 def prepare_line_patch(
     node_path: str, param_name: str, edits: list[dict[str, str]], host: str, port: int
 ):
