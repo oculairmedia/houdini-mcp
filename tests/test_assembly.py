@@ -1,4 +1,5 @@
 import builtins
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -6,6 +7,7 @@ import numpy as np
 import pytest
 
 from houdini_mcp import connection, server
+from houdini_mcp.assembly import inspect_contacts
 from houdini_mcp.core.contact import surface_gap
 
 BASE = np.array([[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]])
@@ -45,7 +47,8 @@ def test_invalid(rules):
         server.define_assembly_contract(rules)
 
 
-def test_assembly_defect_and_repair(monkeypatch):
+@pytest.fixture
+def scene(monkeypatch):
     nodes = {}
     for name in ("beam", "cap"):
         node = Mock()
@@ -69,6 +72,11 @@ def test_assembly_defect_and_repair(monkeypatch):
     hou.sopNodeTypeCategory.return_value.nodeVerb.return_value.execute.side_effect = divide
     monkeypatch.setattr(connection, "ensure_connected", lambda *_: hou)
     monkeypatch.setattr(connection, "get_connection", lambda: SimpleNamespace(builtin=builtins))
+    return hou, nodes
+
+
+def test_assembly_defect_and_repair(scene):
+    _, nodes = scene
     cap = nodes[RULE["b"]].geometry.return_value.freeze.return_value
     cap[:, :, 2] = 0.084
     broken = server.validate_assembly(**server.define_assembly_contract([RULE]))
@@ -81,3 +89,55 @@ def test_assembly_defect_and_repair(monkeypatch):
         server.validate_assembly([{"a": RULE["a"], "b": RULE["b"], "min_clearance": 0.1}])["status"]
         == "fail"
     )
+
+
+def test_shared_geometry_and_unknown_inputs(scene):
+    hou, nodes = scene
+    rules = [RULE, RULE, dict(RULE, b="/other/cap"), dict(RULE, b="/mill/missing")]
+    report = json.loads(inspect_contacts(hou, json.dumps(rules), surface_gap))
+    assert report["status"] == "unknown"
+    assert [r["status"] for r in report["checks"]] == ["pass", "pass", "unknown", "unknown"]
+    for node in nodes.values():
+        node.geometry.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure", ["cook", "budget", "triangles", "surface", "nonfinite", "pairs"]
+)
+def test_failed_measurement_never_passes(scene, failure):
+    hou, nodes = scene
+    beam = nodes[RULE["a"]]
+    tri = hou.Geometry.return_value
+    distance = surface_gap
+    if failure == "cook":
+        beam.errors.return_value = ("failed",)
+    elif failure == "budget":
+        beam.geometry.return_value.intrinsicValue.return_value = 60001
+    elif failure == "triangles":
+        tri.intrinsicValue.return_value = 10001
+    elif failure == "surface":
+        beam.geometry.return_value.freeze.return_value = BASE[:, :2]
+    elif failure == "pairs":
+        tri.prims.side_effect = lambda: tri.prims.return_value * 1001
+        tri.intrinsicValue.return_value = 1001
+    else:
+        distance = Mock(return_value={"gap": float("nan")})
+    report = json.loads(inspect_contacts(hou, json.dumps([RULE]), distance))
+    assert report["status"] == "unknown"
+    assert report["checks"][0]["reason"]
+
+
+def test_frame_change_invalidates_report(scene):
+    hou, _ = scene
+    hou.frame.side_effect = [16, 17]
+    with pytest.raises(ValueError, match="Frame changed"):
+        inspect_contacts(hou, json.dumps([RULE]), surface_gap)
+
+
+def test_invalid_mesh_and_pair_budget():
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="No finite surface distance"):
+        surface_gap(BASE, BASE + [0, 0, 1e200])
+    with pytest.raises(ValueError, match="finite triangles"):
+        surface_gap([], BASE)
+    with pytest.raises(ValueError, match="pair budget"):
+        surface_gap(np.repeat(BASE, 1001, axis=0), np.repeat(BASE, 1000, axis=0))
