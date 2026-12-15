@@ -1070,11 +1070,18 @@ def render_face_diagnostic(
 
 
 @mcp.tool
-def validate_geometry(node_paths: list[str]) -> dict[str, Any]:
-    """Calibrate against a native box and inspect up to 64 SOPs. Topology uses shared point IDs. Open shells have unknown orientation. Returns the first 16 shells per part, problems first."""
+def validate_geometry(node_paths: list[str], require_outward: bool = False) -> dict[str, Any]:
+    """Inspect up to 64 SOPs using shared point IDs. Returns up to 16 shells per part.
+
+    After native box calibration, negative signed volume means outward normals and
+    positive means inward. Open shells and failed calibration give unknown orientation.
+    Set require_outward=true for exterior solids such as sail stocks and canvas to
+    fail on inward shells. Cavities may intentionally face inward. Never reverse a
+    mixed node wholesale. Camera-facing colour is not a winding verdict.
+    """
     from .geometry_health import validate
 
-    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT)
+    return validate(node_paths, HOUDINI_HOST, HOUDINI_PORT, require_outward=require_outward)
 
 
 @mcp.tool
