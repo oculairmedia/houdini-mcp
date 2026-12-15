@@ -24,6 +24,8 @@ for camera in ("cam_polder", "cam_polder_spring"):
             assert p.read_bytes() == (root / f"{camera}-{frame - 30:03}.png").read_bytes()
         seen.add(digest)
         image = Image.open(p).convert("RGB")
+        if image.size != (1600, 900):
+            raise ValueError(f"Expected 1600x900 frame: {p}")
         if previous is not None:
             diff = ImageChops.difference(previous, image)
             assert diff.crop((0, 720, 1600, 900)).getbbox() is None, p

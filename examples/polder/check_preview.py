@@ -24,7 +24,7 @@ def differences(reference, preview):
 
 def chroma(path, *, reference=False):
     # Match the delivery encoder's full-range conversion only on the RGB master.
-    convert = ["-vf", "scale=out_range=full"] if reference else []
+    convert = ["-vf", "scale=out_range=full" if reference else "scale=in_range=full:out_range=full"]
     raw = subprocess.check_output(
         [
             "ffmpeg",
@@ -74,7 +74,7 @@ def check(camera, path):
         raise ValueError("Expected untransformed 16:9 display with square pixels")
     if (stream["width"], stream["height"], float(stream["duration"])) != (1600, 900, 1.25):
         raise ValueError("Expected 1600x900, 1.25 seconds")
-    if (stream.get("pix_fmt"), stream.get("color_range")) != ("yuv420p", "pc"):
+    if stream.get("pix_fmt") not in {"yuv420p", "yuvj420p"} or stream.get("color_range") != "pc":
         raise ValueError("Expected full-range YUV420p")
     luma = differences(decode(master), decode(path))
     colour = differences(chroma(master, reference=True), chroma(path))
