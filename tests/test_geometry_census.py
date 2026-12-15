@@ -1,4 +1,5 @@
 import builtins
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -6,6 +7,7 @@ import pytest
 from fastmcp import Client
 
 from houdini_mcp import application, connection, server
+from houdini_mcp.adapters.census import collect
 
 
 @pytest.fixture
@@ -35,6 +37,45 @@ def geo(monkeypatch):
     return frozen
 
 
+def test_collect_order_and_failed_cooks(geo):
+    hou = application.ensure_connected("localhost", 18811)
+    paths = ("/missing", "/a", "/bad", "/a")
+    rows = json.loads(collect(hou, paths, None))
+    assert [row["node_path"] for row in rows] == list(paths)
+    assert [row["status"] for row in rows] == ["error", "success", "error", "success"]
+    geo.primStringAttribValues.assert_not_called()
+
+
+def test_collect_shared_budget(geo):
+    hou = application.ensure_connected("localhost", 18811)
+    geo.intrinsicValue.side_effect = lambda key: 500001 if key == "primitivecount" else 1
+    geo.primStringAttribValues.return_value = ("wood",) * 500001
+    first, second = json.loads(collect(hou, ("/a", "/a"), "material"))
+    assert first["counts_by_prim_attribute"] == {"material": {"wood": 500001}}
+    assert "one million" in second["message"]
+    geo.primStringAttribValues.assert_called_once_with("material")
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ("wood",),
+        ("x" * 513,),
+        tuple(map(str, range(129))),
+        tuple(chr(i) * 500 for i in range(65, 85)),
+    ],
+)
+def test_collect_rejects_invalid_census(geo, values):
+    hou = application.ensure_connected("localhost", 18811)
+    if values == ("wood",):
+        geo.findPrimAttrib.return_value = None
+    geo.intrinsicValue.side_effect = lambda _key: len(values)
+    geo.primStringAttribValues.return_value = values
+    (row,) = json.loads(collect(hou, ("/a",), "material"))
+    assert row["status"] == "error"
+    assert "counts_by_prim_attribute" not in row
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["full", "search"])
 async def test_census_transport(geo, profile):
@@ -48,7 +89,6 @@ async def test_census_transport(geo, profile):
             result = await client.call_tool(
                 "call_tool", {"name": "get_geo_summary", "arguments": args}
             )
-    import json
 
     report = json.loads(result.content[0].text)
     assert report["status"] == "partial"
