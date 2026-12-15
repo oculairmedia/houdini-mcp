@@ -236,3 +236,30 @@ def manage_cache(action: str, host: str, port: int) -> dict[str, Any]:
         "action": action,
         "message": f"Unknown action: {action}. Valid actions: stats, invalidate, warmup",
     }
+
+
+def render_camera(
+    camera_path: str, frame: int, resolution: list[int], host: str, port: int
+) -> tuple[dict[str, Any], bytes]:
+    """Return verified camera evidence, without encoding it for a particular transport."""
+    import hashlib
+
+    from .adapters.camera import capture_camera
+    from .connection import get_connection
+    from .core.camera import validate_capture, validate_png
+
+    validate_capture(camera_path, frame, resolution)
+    hou = ensure_connected(host, port)
+    conn = get_connection()
+    if conn is None:
+        raise RuntimeError("Houdini disconnected")
+    data = capture_camera(hou, conn.modules, camera_path, frame, resolution)
+    validate_png(data, resolution)
+    return {
+        "camera_path": camera_path,
+        "frame": frame,
+        "resolution": resolution,
+        "renderer": "opengl",
+        "format": "png",
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }, data
