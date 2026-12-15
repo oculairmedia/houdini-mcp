@@ -1,9 +1,10 @@
 import builtins
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from houdini_mcp import connection, server
+from houdini_mcp import connection, geometry_health, server
 
 
 class Sop:
@@ -51,8 +52,17 @@ def network(monkeypatch):
     return nodes
 
 
-def test_input_orientation(network):
-    report = server.validate_geometry(["/OUT"], split_by_input=True)
+def inspect_inputs(paths):
+    hou = connection.ensure_connected("localhost", 18811)
+    return json.loads(geometry_health.inspect_geometry(hou, paths, split_by_input=True))
+
+
+@pytest.mark.parametrize(
+    "inspect_parts",
+    [inspect_inputs, lambda paths: server.validate_geometry(paths, split_by_input=True)],
+)
+def test_input_orientation(network, inspect_parts):
+    report = inspect_parts(["/OUT"])
     assert report["merge_inputs"] == {
         "merge": "/merge",
         "output": "/OUT",
@@ -70,10 +80,17 @@ def test_input_orientation(network):
 def test_invalid_graphs(network):
     for paths in ([], ["/OUT", "/stock"], ["/stock"], ["/missing"]):
         with pytest.raises(ValueError):
-            server.validate_geometry(paths, split_by_input=True)
+            inspect_inputs(paths)
     network["/merge"].inputs = lambda: [network["/stock"]] * 64
     with pytest.raises(ValueError, match="63"):
-        server.validate_geometry(["/OUT"], split_by_input=True)
+        inspect_inputs(["/OUT"])
     network["/OUT"].input = lambda _slot: network["/OUT"]
     with pytest.raises(ValueError, match="chain"):
-        server.validate_geometry(["/OUT"], split_by_input=True)
+        inspect_inputs(["/OUT"])
+
+
+@pytest.mark.parametrize("path", ["/merge", "/OUT"])
+def test_bypassed_input_chain_rejected(network, path):
+    network[path].isBypassed = lambda: True
+    with pytest.raises(ValueError, match="chain"):
+        inspect_inputs(["/OUT"])
