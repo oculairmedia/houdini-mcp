@@ -1158,6 +1158,21 @@ def validate_geometry(
 
 
 @mcp.tool
+def validate_output_completeness(
+    node_path: str, required: dict[str, StrictInt], attribute: str = "name"
+) -> dict[str, Any]:
+    """Check expected component labels on a final SOP, e.g. required={"stock": 8, "canvas": 1}.
+
+    Values are minimum primitive counts, not instance counts. Use a scalar string
+    primitive attribute that survives the merge. Missing labels fail; unavailable
+    attributes or failed cooks are unknown. Does not establish physical attachment.
+    """
+    return application.output_completeness(
+        node_path, required, attribute, HOUDINI_HOST, HOUDINI_PORT
+    )
+
+
+@mcp.tool
 async def get_geo_summary(
     node_path: str | None = None,
     max_sample_points: int = 16,

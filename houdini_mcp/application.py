@@ -95,6 +95,41 @@ def geometry_census(
     return apply_response_cap({"status": status, "nodes": rows})
 
 
+def output_completeness(
+    node_path: str, required: dict[str, int], attribute: str, host: str, port: int
+) -> dict[str, Any]:
+    if not 1 <= len(required) <= 64 or any(
+        not name.strip() or len(name) > 128 or type(count) is not int or not 1 <= count <= 1000000
+        for name, count in required.items()
+    ):
+        raise ValueError(
+            "Expected 1-64 component labels with positive primitive minima up to one million"
+        )
+    report = geometry_census([node_path], attribute, host, port)
+    result = {"node_path": node_path, "attribute": attribute, "basis": "primitive_label_counts"}
+    rows = report.get("nodes", [])
+    if len(rows) != 1 or report.get("nodes_truncated") or rows[0].get("status") != "success":
+        reason = rows[0].get("message") if rows else None
+        return {**result, "status": "unknown", "reason": reason or "Incomplete census"}
+    row = rows[0]
+    counts = row["counts_by_prim_attribute"][attribute]
+    checks = [
+        {
+            "component": name,
+            "minimum": minimum,
+            "actual": counts.get(name, 0),
+            "status": "pass" if counts.get(name, 0) >= minimum else "fail",
+        }
+        for name, minimum in required.items()
+    ]
+    # Keep missing components visible when the response cap retains only a prefix.
+    checks.sort(key=lambda check: check["status"] != "fail")
+    status = checks[0]["status"]
+    return apply_response_cap(
+        {**result, "status": status, "primitive_count": row["primitive_count"], "items": checks}
+    )
+
+
 async def get_geo_summary(
     node_path: str,
     max_sample_points: int,
