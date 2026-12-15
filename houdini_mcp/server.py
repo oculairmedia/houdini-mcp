@@ -1077,6 +1077,7 @@ def validate_geometry(
 
     With split_by_input=true, supply one Merge SOP or its output null. Inspect that
     output and up to 63 connected inputs. merge_inputs maps slots to parts by path.
+    Only source output 0 is supported; other connections are rejected.
     Each first_prim is local to its SOP, not an index into the merged output.
 
     After native box calibration, negative signed volume means outward normals and

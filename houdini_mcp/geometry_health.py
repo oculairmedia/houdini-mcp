@@ -150,9 +150,12 @@ def inspect_geometry(hou, paths, compact=False, snapshot=None, split_by_input=Fa
         ):
             raise ValueError("Expected a non-bypassed Merge SOP or output null chain")
         sources = []
-        for slot, source in enumerate(current.inputs()):
-            if source is not None:
-                sources.append({"slot": slot, "node_path": source.path()})
+        for wire in sorted(current.inputConnections(), key=lambda w: w.inputIndex()):
+            slot = wire.inputIndex()
+            # geometry() reads output zero; a path cannot identify other outputs.
+            if wire.outputIndex() != 0:
+                raise ValueError(f"Merge input {slot} requires source output 0")
+            sources.append({"slot": slot, "node_path": wire.inputNode().path()})
         if not 1 <= len(sources) <= 63:
             raise ValueError("Expected 1-63 connected merge inputs")
         report["merge_inputs"] = {

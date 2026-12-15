@@ -12,6 +12,13 @@ class Sop:
         self.path = lambda: path
         self.type = lambda: SimpleNamespace(name=lambda: kind)
         self.inputs = lambda: sources
+        self.inputConnections = lambda: [
+            SimpleNamespace(
+                inputIndex=lambda i=i: i, inputNode=lambda n=n: n, outputIndex=lambda: 0
+            )
+            for i, n in enumerate(self.inputs())
+            if n is not None
+        ]
         self.input = lambda slot: sources[slot] if sources else None
         self.isBypassed = lambda: False
         self.geometry = lambda: None
@@ -82,6 +89,17 @@ def test_split_exterior_gate(network):
     assert report["status"] == "fail"
     assert report["offending_nodes"] == ["/canvas"]
     assert report["parts"]["/stock"]["status"] == "pass"
+
+
+def test_secondary_output_rejected_before_inspection(network):
+    merge = network["/merge"]
+    wires = merge.inputConnections()
+    # The first and last slots share a SOP but use different outputs.
+    wires[-1].outputIndex = lambda: 1
+    merge.inputConnections = lambda: wires[::-1]
+    network["/stock"].geometry = lambda: pytest.fail("read the wrong output")
+    with pytest.raises(ValueError, match="Merge input 3 requires source output 0"):
+        inspect_inputs(["/OUT"])
 
 
 def test_invalid_graphs(network):
