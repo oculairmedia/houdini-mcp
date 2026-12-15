@@ -1074,6 +1074,27 @@ def reorder_inputs(node_path: str, new_order: list[int]) -> dict[str, Any]:
 
 
 @mcp.tool
+def compare_asset_versions(
+    before: dict[str, Any], after: dict[str, Any], attribute: str = "name"
+) -> dict[str, Any]:
+    """Compare two saved get_geo_summary batch nodes rows with counts_by_prim_attribute.
+
+    Use the same scalar string attribute in both captures. Shows primitive losses
+    first. Unchanged counts do not establish geometric identity or asset quality.
+    Hashes identify the supplied census evidence, not a live scene revision.
+    """
+    from .core.asset_comparison import compare_counts
+    from .core.responses import apply_response_cap
+
+    if not attribute.strip() or len(attribute) > 128:
+        raise ValueError("Expected a primitive attribute name")
+    try:
+        return apply_response_cap(compare_counts(before, after, attribute))
+    except ValueError as exc:
+        return {"status": "unknown", "reason": str(exc)}
+
+
+@mcp.tool
 def validate_motion(
     node_path: str,
     frames: list[StrictInt],
