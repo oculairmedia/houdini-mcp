@@ -111,6 +111,48 @@ def test_node_type_hints_never_retry_creation(mock_connection, monkeypatch, tmp_
     parent.createNode.assert_called_once()
 
 
+def test_replaced_session_blocks_bulk(mock_connection):
+    with (
+        pytest.raises(runtime.TransactionConflict, match="Connection replaced"),
+        runtime.bulk_execution("localhost", 18811, object(), {}),
+    ):
+        pytest.fail("ran on a different session")
+
+
+def test_bulk_exception_is_not_retry_safe(mock_connection, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    result = server.execute_code("raise ValueError('fixture failure')")
+    assert result["status"] == "error"
+    assert result["retry_safe"] is False
+    assert result["outcome"] == result["_transaction"]["transaction_result"]
+
+
+@pytest.mark.parametrize("steps", [2, 3])
+def test_budget_expires_during_traversal(monkeypatch, steps):
+    hou = Mock()
+    hou.node.return_value.children.return_value = []
+    hou.node.return_value.parms.return_value = [Mock()]
+    with monkeypatch.context() as patch:
+        patch.setattr("time.monotonic", Mock(side_effect=[0] * steps + [1]))
+        assert scene_revision(hou) == "incomplete:budget"
+    hou.node.return_value.parms.return_value[0].rawValue.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("category unavailable")])
+def test_unavailable_hints_preserve_validation_error(
+    mock_connection, monkeypatch, tmp_path, failure
+):
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    parent = mock_connection.node("/obj")
+    parent.childTypeCategory = Mock(side_effect=failure)
+    parent.childTypeCategory.return_value.nodeTypes.return_value = {}
+    parent.createNode = Mock(side_effect=RuntimeError("Invalid node type name"))
+    result = server.create_node("camra")
+    assert result["outcome"] == "not_applied"
+    assert "suggestions" not in result
+    parent.createNode.assert_called_once()
+
+
 def test_rpc_timeout_override(monkeypatch):
     connect = Mock(return_value=(None, None))
     monkeypatch.setattr(connection, "_do_connect", connect)
