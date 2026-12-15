@@ -141,3 +141,13 @@ def test_sail_exterior_contract(calibrated_hou, monkeypatch):
     assert result["status"] == "fail"
     assert result["offending_nodes"] == ["/obj/stock", "/obj/canvas"]
     assert result["parts"]["/obj/fixed"]["status"] == "pass"
+
+    # A separate shell with conflicting edges already puts this node on the list.
+    stock = meshes["/obj/stock"]
+    stock.cube()
+    stock.faces[-1].points().reverse()
+    mixed = server.validate_geometry(["/obj/stock"], require_outward=True)
+    part = mixed["parts"]["/obj/stock"]
+    assert part["totals"]["winding_conflicts"] > 0
+    assert part["orientation_counts"]["inward"] == 1
+    assert mixed["offending_nodes"] == ["/obj/stock"]
