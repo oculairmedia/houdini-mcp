@@ -353,6 +353,7 @@ def test_core_mutating_wrappers_are_transactional():
         "assign_material",
         "layout_children",
         "set_node_color",
+        "set_parameters",
         "set_node_position",
         "create_network_box",
     }

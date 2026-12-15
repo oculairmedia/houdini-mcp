@@ -34,6 +34,7 @@ EXPECTED_MUTATING_TOOLS = {
     "reorder_inputs",
     "save_scene",
     "set_node_color",
+    "set_parameters",
     "set_node_flags",
     "set_node_position",
     "set_parameter",
