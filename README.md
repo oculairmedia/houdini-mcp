@@ -362,11 +362,35 @@ host. It reports shared-edge topology, not self-intersections or intent. Open
 shells have unknown orientation. A negative total cannot prove every shell is
 outward. Check individual shells before reversing anything; cavities may be intentional.
 
+### Review exterior solids
+
+For a closed part such as a sail stock, use the following checks together.
+Replace the example paths with existing nodes. Keep the frame and geometry
+unchanged while comparing results.
+
+1. Call `validate_geometry(node_paths=["/obj/mill/stock"], require_outward=True)`.
+   After successful calibration, negative signed volume means outward and positive
+   means inward. The exterior check fails on inward shells. Treat `unknown` as
+   inconclusive, not a pass. Do not use this requirement for intentional cavities.
+2. If `parts["/obj/mill/stock"]["inspect_first_prim"]` contains `inward`, use its
+   value as `shell_prim` in `render_face_diagnostic` on that same SOP. Revalidate
+   after recooking; primitive numbers can change. Never flip a whole mixed node.
+3. Compare `render_camera(camera_path="/obj/cam1", frame=16)` with the same call
+   plus `backfacecull=False`. Camera capture defaults to culling on. Check the
+   returned frame, camera path, resolution and culling setting before comparing
+   PNGs. A solid-looking two-sided render does not establish correct winding.
+
 `render_face_diagnostic(isolate_node="/obj/geo1/OUT", shell_prim=0, view="iso")`
-returns a 512 px SOP-space preview. Omit `shell_prim` for the whole part, or pass
+returns a 512 px SOP-space preview followed by JSON. Omit `shell_prim` for the whole part, or pass
 a shell's `first_prim` from the same cook. Teal faces the viewer, coral faces away.
 Use `backfacecull=True` to omit back faces. This is a detached triangle preview,
 not a material render or an inside/outside classification. Requires NumPy in Houdini.
+
+Unlike `render_camera`, the diagnostic defaults to culling **off**. `facing_pct`
+measures the percentage of visible surface pixels facing the viewer, not the
+percentage of polygons. With culling on, any nonempty view scores 100% by
+construction. An empty view returns `verdict="no_visible_pixels"` and a null
+percentage. Neither result certifies a shell's orientation.
 
 `hou` in `execute_code` is an RPyC proxy. A reported 5,878-primitive loop took
 75 seconds. Prefer `pointFloatAttribValues("P")`, bulk attribute reads, or a VEX
