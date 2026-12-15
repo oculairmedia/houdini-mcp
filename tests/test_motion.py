@@ -40,6 +40,15 @@ def test_motion_round_trip(scene):
     assert result["sampled_through"] == 5 and len(result["sampled_sha256"]) == 64
 
 
+def test_open_motion_only_requires_closure_when_requested(scene):
+    hou, _ = scene
+    report = sample(hou, "/obj/markers", [1, 3], 1, None)
+    assert report["status"] == "pass"
+    assert report["peak_distance_per_frame"] == 1
+    closed = sample(hou, "/obj/markers", [1, 3], 1, 0)
+    assert closed["status"] == "fail" and closed["reason"] == "Loop does not close"
+
+
 def test_defects_and_repair(scene):
     hou, snapshots = scene
 
