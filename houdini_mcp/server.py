@@ -296,6 +296,21 @@ def patch_parameter_lines(
 
 
 @mcp.tool
+def analyze_construction(
+    node_path: str, origin: list[float], step: list[float], count: StrictInt, tolerance: float
+) -> dict[str, Any]:
+    """Check a linear pattern using a SOP with one point per construction marker.
+
+    Site i is origin + i * step, starting at zero. Supply 2-4096 sites and a
+    SOP-local tolerance below half the pitch. Reports up to 16 misplaced,
+    duplicate or missing markers. Does not infer parts from mesh vertices.
+    """
+    return application.construction_report(
+        node_path, origin, step, count, tolerance, HOUDINI_HOST, HOUDINI_PORT
+    )
+
+
+@mcp.tool
 def get_node_info(
     node_path: str,
     include_params: bool = True,
