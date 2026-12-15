@@ -1,6 +1,7 @@
 """Exercise the same isolated function source sent to Houdini."""
 
 import inspect
+import json
 import zlib
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -113,3 +114,68 @@ def test_png(scene, seed):
 def test_invalid_request(path, view):
     with pytest.raises(ValueError, match="absolute SOP"):
         preview(path, None, view, False, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["full", "search"])
+@pytest.mark.parametrize(
+    "sign,cull,pct,verdict",
+    [
+        (1, False, 100, "toward_viewer"),
+        (-1, False, 0, "away_from_viewer"),
+        (-1, True, None, "no_visible_pixels"),
+    ],
+)
+async def test_facing_report(scene, monkeypatch, profile, sign, cull, pct, verdict):
+    import builtins
+
+    from fastmcp import Client
+
+    from houdini_mcp import connection, server
+
+    scene.face.normal.return_value.dot.return_value = sign
+    monkeypatch.setattr(connection, "ensure_connected", lambda *_: scene.hou)
+    monkeypatch.setattr(connection, "get_connection", lambda: SimpleNamespace(builtin=builtins))
+    mcp = server._new_server(profile)
+    mcp.tool(server.render_face_diagnostic)
+    args = {"isolate_node": "/obj/sop", "view": "front", "backfacecull": cull}
+    async with Client(mcp) as client:
+        if profile == "search":
+            result = await client.call_tool(
+                "call_tool", {"name": "render_face_diagnostic", "arguments": args}
+            )
+        else:
+            result = await client.call_tool("render_face_diagnostic", args)
+    image, text = result.content
+    assert image.type == "image"
+    report = json.loads(text.text)
+    assert report["winding_assessed"] is False
+    assert report["verdict"] == verdict and report["facing_pct"] == pct
+    assert bool(report["visible_pixels"]) == (pct is not None)
+
+
+@pytest.mark.parametrize("sign,cull", [(1, False), (-1, False), (-1, True)])
+def test_report_matches_rendered_pixels(scene, sign, cull):
+    scene.face.normal.return_value.dot.return_value = sign
+    args = (scene.hou, "/obj/sop", None, "front", cull)
+    text, png = draw(*args, report=True)
+    assert draw(*args) == png
+    pixels = zlib.decompress(png[png.index(b"IDAT") + 4 :])
+    teal = pixels.count(bytes((56, 210, 185)))
+    coral = pixels.count(bytes((255, 87, 68)))
+    report = json.loads(text)
+    assert report["visible_pixels"] == teal + coral
+    assert report["facing_pixels"] == teal
+    assert report["facing_pct"] == (100 * teal / (teal + coral) if teal + coral else None)
+
+
+def test_report_counts_only_nearest_pixels(scene):
+    points = [SimpleNamespace(number=lambda i=i: i) for i in range(3, 6)]
+    near = SimpleNamespace(points=lambda: points, isClosed=lambda: True, normal=Mock())
+    near.normal.return_value.dot.return_value = -1
+    scene.tri.prims.return_value = [scene.face, near]
+    scene.tri.pointFloatAttribValues.return_value += (0, 0, 1, 0.5, 0, 1, 0, 0.5, 1)
+    text, _ = draw(scene.hou, "/obj/sop", None, "front", False, report=True)
+    report = json.loads(text)
+    assert report["verdict"] == "mixed"
+    assert report["facing_pct"] == pytest.approx(75, abs=0.5)

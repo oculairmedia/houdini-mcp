@@ -3,7 +3,8 @@
 import inspect
 
 
-def draw(hou, path, seed, view, cull):
+def draw(hou, path, seed, view, cull, report=False):
+    import json
     import struct
     import zlib
 
@@ -68,6 +69,7 @@ def draw(hou, path, seed, view, cull):
     xyz[:, :2] -= (bounds.max(0) + bounds.min(0)) / 2
     xyz[:, :2] = 256 + xyz[:, :2] * 238 / max(abs(xyz[used, :2]).max(), 1e-12)
     depth = np.full((512, 512), -np.inf)
+    front = np.zeros(depth.shape, dtype=bool)
     image = np.full((512, 512, 3), 22, dtype=np.uint8)
     remaining_pixels = 16_000_000
     for p in tri.prims():
@@ -95,6 +97,7 @@ def draw(hou, path, seed, view, cull):
         region = depth[y:Y, x:X]
         visible = (s >= 0) & (t >= 0) & (s + t <= 1) & (z > region)
         region[visible] = z[visible]
+        front[y:Y, x:X][visible] = facing > 0
         color = np.array([56, 210, 185] if facing > 0 else [255, 87, 68])
         image[y:Y, x:X][visible] = color * (0.4 + 0.6 * min(1, abs(facing)))
 
@@ -102,15 +105,40 @@ def draw(hou, path, seed, view, cull):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
     pixels = b"".join(b"\0" + line.tobytes() for line in image)
-    return (
+    png = (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(pixels))
         + chunk(b"IEND", b"")
     )
+    if not report:
+        return png
+    total = int(np.isfinite(depth).sum())
+    count = int(front.sum())
+    verdict = "mixed"
+    if not total:
+        verdict = "no_visible_pixels"
+    elif count == total:
+        verdict = "toward_viewer"
+    elif not count:
+        verdict = "away_from_viewer"
+    return json.dumps(
+        {
+            "isolate_node": path,
+            "shell_prim": seed,
+            "view": view,
+            "backfacecull": cull,
+            "visible_pixels": total,
+            "facing_pixels": count,
+            "facing_pct": 100 * count / total if total else None,
+            "verdict": verdict,
+            "basis": "visible_pixels_after_culling",
+            "winding_assessed": False,
+        }
+    ), png
 
 
-def preview(path, seed, view, cull, host, port):
+def preview(path, seed, view, cull, host, port, *, report=False):
     from .connection import ensure_connected, get_connection
 
     if not path.startswith("/") or view not in ("front", "back", "iso", "side"):
@@ -119,4 +147,4 @@ def preview(path, seed, view, cull, host, port):
     conn = get_connection()
     ns = conn.builtin.dict()
     conn.builtin.exec(inspect.getsource(draw), ns)
-    return ns["draw"](hou, path, seed, view, cull)
+    return ns["draw"](hou, path, seed, view, cull, report)

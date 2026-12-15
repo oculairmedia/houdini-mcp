@@ -1058,15 +1058,19 @@ def get_parameter_schema(
 def render_face_diagnostic(
     isolate_node: str, shell_prim: int | None = None, view: str = "iso", backfacecull: bool = False
 ):
-    """Isolate a SOP or shell by first_prim. Teal faces the viewer; coral faces away. SOP-space front (+Z), back, side (+X) or iso. Not a winding verdict."""
+    """Return a PNG and JSON for a SOP or shell by first_prim. Teal faces the viewer;
+    coral faces away. SOP-space front (+Z), back, side (+X) or iso. facing_pct is
+    the visible pixel percentage toward the viewer after culling, null if empty.
+    Leave culling off to compare both sides. This verdict does not assess winding.
+    """
     from fastmcp.utilities.types import Image
 
     from .face_preview import preview
 
-    return Image(
-        data=preview(isolate_node, shell_prim, view, backfacecull, HOUDINI_HOST, HOUDINI_PORT),
-        format="png",
+    metadata, data = preview(
+        isolate_node, shell_prim, view, backfacecull, HOUDINI_HOST, HOUDINI_PORT, report=True
     )
+    return [Image(data=data, format="png"), metadata]
 
 
 @mcp.tool
