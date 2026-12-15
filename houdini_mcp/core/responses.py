@@ -318,6 +318,7 @@ def apply_response_cap(
     # Try to preserve data fields (arrays, nested objects) within budget
     data_fields = [
         ("items", "item"),
+        ("nodes", "node"),
         ("children", "child"),
         ("matches", "match"),
         ("node_types", "node_type"),
