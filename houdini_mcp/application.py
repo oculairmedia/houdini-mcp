@@ -304,7 +304,11 @@ def prepare_line_patch(
             or not hou.undos.areEnabled()
             or parm.unexpandedString() != original
         ):
-            return {"status": "error", "message": "Parameter or session changed before patch"}
+            return {
+                "status": "error",
+                "outcome": "not_applied",
+                "message": "Parameter or session changed before patch",
+            }
         parm.set(patched, follow_parm_reference=False)
         if parm.unexpandedString() != patched:
             return {"status": "error", "message": "Patch readback mismatch"}
