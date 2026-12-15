@@ -116,3 +116,14 @@ def test_failed_capture(scene, failure):
 def test_invalid(path, frame, size):
     with pytest.raises(ValueError):
         validate_capture(path, frame, size)
+
+
+@pytest.mark.parametrize("path", ["/obj/cam.main", "/obj/shot.v2/cam1"])
+def test_dotted_camera_names(path):
+    validate_capture(path, 16, [64, 64])
+
+
+@pytest.mark.parametrize("path", ["/obj/./cam", "/obj/shot.v2/..", "/obj/shot/.", "/obj//cam"])
+def test_noncanonical_camera_paths(path):
+    with pytest.raises(ValueError):
+        validate_capture(path, 16, [64, 64])

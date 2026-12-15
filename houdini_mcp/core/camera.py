@@ -9,9 +9,11 @@ MAX_BYTES = 16_000_000
 
 def validate_capture(camera_path: str, frame: int, resolution: list[int]) -> None:
     if not isinstance(camera_path, str) or not re.fullmatch(
-        r"/obj/(?:[\w-]+/)*[\w-]+", camera_path
+        r"/obj/[\w.-]+(?:/[\w.-]+)*", camera_path
     ):
         raise ValueError("Expected an absolute /obj camera path")
+    if any(part in {".", ".."} for part in camera_path.split("/")):
+        raise ValueError("Expected a canonical camera path")
     if type(frame) is not int or not -(2**31) <= frame < 2**31:
         raise ValueError("Expected a 32-bit integer frame")
     if (
