@@ -1098,6 +1098,38 @@ def render_face_diagnostic(
 
 
 @mcp.tool
+def define_assembly_contract(contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate and return reusable contact rules, not stored on the scene.
+
+    Each rule specifies absolute SOP paths a and b and either max_gap for required
+    contact or min_clearance for required separation, in shared SOP-local units.
+    """
+    from .assembly import contract
+
+    return contract(contacts)
+
+
+@mcp.tool
+def validate_assembly(contacts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Check 1-32 contract rules on same-network polygon SOPs at the current frame.
+
+    Measures minimum surface distance, not volume containment, load-bearing support
+    or penetration depth. surfaces_meet means zero computed distance, including
+    touching. confirmed_groups use passing max_gap rules only; unknown_rule_indices
+    are zero-based. Unknown is not a pass. Budget: one million triangle pairs.
+    """
+    from .assembly import validate
+
+    return validate(contacts, HOUDINI_HOST, HOUDINI_PORT)
+
+
+@mcp.tool
+def analyze_contacts(a: str, b: str, max_gap: float = 0.0) -> dict[str, Any]:
+    """Measure a pair's surface gap and closest points in shared SOP-local coordinates."""
+    return validate_assembly([{"a": a, "b": b, "max_gap": max_gap}])
+
+
+@mcp.tool
 def validate_geometry(
     node_paths: list[str], require_outward: bool = False, split_by_input: bool = False
 ) -> dict[str, Any]:
