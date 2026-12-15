@@ -2,7 +2,7 @@
 
 These are scene-specific construction studies, not a complete scene or an installer.
 Use only on a disposable copy of the matching `/obj/POLDER_LANDSCAPE` network.
-`polder_sop.py` is embedded Python SOP source and requires Houdini's `hou`.
+`assets/polder/polder_sop.py` is embedded Python SOP source and requires Houdini's `hou`.
 `pollard.py` and `polder_finish.py` create nodes and change wiring on the connected
 scene; they are not idempotent and failures can leave partial edits. Inspect the
 named inputs first. They do not save a HIP.
