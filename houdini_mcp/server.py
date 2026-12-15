@@ -1114,7 +1114,9 @@ def validate_assembly(contacts: list[dict[str, Any]]) -> dict[str, Any]:
     """Check 1-32 contract rules on same-network polygon SOPs at the current frame.
 
     Measures minimum surface distance, not volume containment, load-bearing support
-    or penetration depth. Unknown is not a pass. Budget: one million triangle pairs.
+    or penetration depth. surfaces_meet means zero computed distance, including
+    touching. confirmed_groups use passing max_gap rules only; unknown_rule_indices
+    are zero-based. Unknown is not a pass. Budget: one million triangle pairs.
     """
     from .assembly import validate
 

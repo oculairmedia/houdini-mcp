@@ -41,7 +41,7 @@ def inspect_contacts(hou, raw, distance):
         node = hou.node(path)
         if not isinstance(node, hou.SopNode) or node.path() != path:
             raise ValueError("Missing or noncanonical SOP: " + path)
-        geo = node.geometry()
+        geo = node.geometryAtFrame(start)
         if geo is None or node.errors():
             raise ValueError("Failed cook: " + path)
         if geo.intrinsicValue("vertexcount") > 60000 or geo.intrinsicValue("pointcount") > 60000:
@@ -74,7 +74,7 @@ def inspect_contacts(hou, raw, distance):
             if not math.isfinite(gap):
                 raise ValueError("Nonfinite measurement")
             ok = gap <= rule["max_gap"] if "max_gap" in rule else gap >= rule["min_clearance"]
-            row.update(result, status="pass" if ok else "fail")
+            row.update(result, status="pass" if ok else "fail", surfaces_meet=gap == 0)
         except Exception as exc:
             row["reason"] = str(exc)[:160]
     if hou.frame() != start:
@@ -95,6 +95,37 @@ def inspect_contacts(hou, raw, distance):
     )
 
 
+def contact_graph(rows):
+    """Connected components of declared proximity rules, not load-bearing support."""
+    links = {}
+    unknown = []
+    for index, row in enumerate(rows):
+        if "max_gap" not in row:
+            continue
+        a, b = row["a"], row["b"]
+        links.setdefault(a, set())
+        links.setdefault(b, set())
+        if row["status"] == "pass":
+            links[a].add(b)
+            links[b].add(a)
+        elif row["status"] == "unknown":
+            unknown.append(index)
+    groups = []
+    seen = set()
+    for root in sorted(links):
+        if root in seen:
+            continue
+        group = {root}
+        stack = [root]
+        while stack:
+            new = links[stack.pop()] - group
+            group.update(new)
+            stack.extend(new)
+        seen.update(group)
+        groups.append(sorted(group))
+    return {"confirmed_groups": groups, "unknown_rule_indices": unknown}
+
+
 def validate(contacts, host, port):
     from .connection import ensure_connected, get_connection
 
@@ -105,4 +136,6 @@ def validate(contacts, host, port):
     conn.builtin.exec(
         inspect.getsource(surface_gap) + "\n" + inspect.getsource(inspect_contacts), ns
     )
-    return json.loads(ns["inspect_contacts"](hou, raw, ns["surface_gap"]))
+    report = json.loads(ns["inspect_contacts"](hou, raw, ns["surface_gap"]))
+    report["contact_graph"] = contact_graph(report["checks"])
+    return report

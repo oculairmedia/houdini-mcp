@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from houdini_mcp import connection, server
-from houdini_mcp.assembly import inspect_contacts
+from houdini_mcp.assembly import contact_graph, inspect_contacts
 from houdini_mcp.core.contact import surface_gap
 
 BASE = np.array([[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]])
@@ -56,8 +56,8 @@ def scene(monkeypatch):
         nodes[path] = node
         node.path.return_value = path
         node.errors.return_value = ()
-        node.geometry.return_value.intrinsicValue.return_value = 3
-        node.geometry.return_value.freeze.return_value = BASE.copy()
+        node.geometryAtFrame.return_value.intrinsicValue.return_value = 3
+        node.geometryAtFrame.return_value.freeze.return_value = BASE.copy()
     tri = Mock()
     tri.intrinsicValue.return_value = 1
 
@@ -77,13 +77,17 @@ def scene(monkeypatch):
 
 def test_assembly_defect_and_repair(scene):
     _, nodes = scene
-    cap = nodes[RULE["b"]].geometry.return_value.freeze.return_value
+    cap = nodes[RULE["b"]].geometryAtFrame.return_value.freeze.return_value
     cap[:, :, 2] = 0.084
     broken = server.validate_assembly(**server.define_assembly_contract([RULE]))
     assert broken["status"] == "fail" and broken["checks"][0]["gap"] == pytest.approx(0.084)
+    assert not broken["checks"][0]["surfaces_meet"]
+    assert len(broken["contact_graph"]["confirmed_groups"]) == 2
     cap[:, :, 2] = 0
     fixed = server.analyze_contacts(RULE["a"], RULE["b"])
     assert fixed["status"] == "pass" and fixed["geometry_sha256"] != broken["geometry_sha256"]
+    assert fixed["checks"][0]["surfaces_meet"]
+    assert fixed["contact_graph"]["confirmed_groups"] == [[RULE["a"], RULE["b"]]]
     assert server.validate_assembly([dict(RULE, b="/mill/missing")])["status"] == "unknown"
     assert (
         server.validate_assembly([{"a": RULE["a"], "b": RULE["b"], "min_clearance": 0.1}])["status"]
@@ -98,7 +102,7 @@ def test_shared_geometry_and_unknown_inputs(scene):
     assert report["status"] == "unknown"
     assert [r["status"] for r in report["checks"]] == ["pass", "pass", "unknown", "unknown"]
     for node in nodes.values():
-        node.geometry.assert_called_once()
+        node.geometryAtFrame.assert_called_once_with(16)
 
 
 @pytest.mark.parametrize(
@@ -112,11 +116,11 @@ def test_failed_measurement_never_passes(scene, failure):
     if failure == "cook":
         beam.errors.return_value = ("failed",)
     elif failure == "budget":
-        beam.geometry.return_value.intrinsicValue.return_value = 60001
+        beam.geometryAtFrame.return_value.intrinsicValue.return_value = 60001
     elif failure == "triangles":
         tri.intrinsicValue.return_value = 10001
     elif failure == "surface":
-        beam.geometry.return_value.freeze.return_value = BASE[:, :2]
+        beam.geometryAtFrame.return_value.freeze.return_value = BASE[:, :2]
     elif failure == "pairs":
         tri.prims.side_effect = lambda: tri.prims.return_value * 1001
         tri.intrinsicValue.return_value = 1001
@@ -125,6 +129,19 @@ def test_failed_measurement_never_passes(scene, failure):
     report = json.loads(inspect_contacts(hou, json.dumps([RULE]), distance))
     assert report["status"] == "unknown"
     assert report["checks"][0]["reason"]
+
+
+def test_contact_graph_excludes_clearance_and_unverified_edges():
+    rows = [
+        dict(RULE, status="pass"),
+        dict(RULE, a="/mill/hub", status="pass"),
+        dict(RULE, b="/mill/post", status="unknown"),
+        {"a": "/mill/post", "b": "/mill/hub", "min_clearance": 1, "status": "pass"},
+    ]
+    assert contact_graph(rows) == {
+        "confirmed_groups": [["/mill/beam", "/mill/cap", "/mill/hub"], ["/mill/post"]],
+        "unknown_rule_indices": [2],
+    }
 
 
 def test_frame_change_invalidates_report(scene):
