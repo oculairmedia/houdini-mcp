@@ -44,6 +44,7 @@ MUTATING_TOOL_POLICIES: dict[str, TransactionPolicy] = {
     "set_node_flags": TransactionPolicy.UNDOABLE,
     "set_node_position": TransactionPolicy.UNDOABLE,
     "set_parameter": TransactionPolicy.UNDOABLE,
+    "patch_parameter_lines": TransactionPolicy.UNDOABLE,
     "set_render_settings": TransactionPolicy.UNDOABLE,
 }
 
@@ -167,6 +168,9 @@ class SceneTransaction(AbstractContextManager["SceneTransaction"]):
                 self.manager._finish(self.record)
                 return False
 
+            if self.record.result == "not_applied":
+                self.manager._finish(self.record)
+                return False
             self.record.result = "committed"
             if self.record.undo_label:
                 labels = self.manager.hou.undos.undoLabels()
