@@ -49,6 +49,8 @@ def scene(monkeypatch):
         for name in ["camera", "picture", "res1", "res2", "tres", "trange", "backfacecull"]
     }
     rop.parm.side_effect = parms.get
+    culling = parms["backfacecull"]
+    culling.evalAsInt.side_effect = lambda: culling.set.call_args.args[0]
     parms["camera"].evalAsNode.return_value = cam
     picture = parms["picture"]
     picture.evalAsString.side_effect = lambda: picture.set.call_args.args[0]
@@ -141,11 +143,14 @@ def test_invalid_pixels_with_valid_chunk_checksums(pixels):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["full", "search"])
-async def test_native_capture(scene, profile):
+@pytest.mark.parametrize("cull", [None, True, False])
+async def test_native_capture(scene, profile, cull):
     _, rop = scene
     mcp = server._new_server(profile)
     mcp.tool(server.render_camera)
     args = {"camera_path": CAM, "frame": 16, "resolution": [64, 64]}
+    if cull is not None:
+        args["backfacecull"] = cull
     async with Client(mcp) as client:
         if profile == "search":
             found = await client.call_tool("search_tools", {"query": "render_camera"})
@@ -158,13 +163,28 @@ async def test_native_capture(scene, profile):
         text, image = result.content
         assert json.loads(text.text) == {
             **args,
+            "backfacecull": cull is not False,
             "renderer": "opengl",
             "format": "png",
             "sha256": hashlib.sha256(PNG).hexdigest(),
         }
         assert image.mimeType == "image/png" and base64.b64decode(image.data) == PNG
     rop.parm("camera").set.assert_called_once_with(CAM)
+    rop.parm("backfacecull").set.assert_called_once_with(int(cull is not False))
     rop.render.assert_called_once_with(frame_range=(16, 16), ignore_inputs=True)
+
+
+def test_culling_mismatch(scene):
+    hou, rop = scene
+    rop.parm("backfacecull").evalAsInt.side_effect = lambda: 0
+    with pytest.raises(ValueError, match="culling mismatch"):
+        _capture(hou, CAM, 16, 64, 64, MAX_BYTES)
+    rop.render.assert_not_called()
+
+
+def test_culling_rejects_strings():
+    with pytest.raises(ValueError, match="boolean"):
+        application.render_camera(CAM, 16, [64, 64], "localhost", 18811, backfacecull="false")
 
 
 @pytest.mark.parametrize("failure", ["binding", "missing", "errors", "size", "exception"])
