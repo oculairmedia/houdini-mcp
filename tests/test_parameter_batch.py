@@ -48,6 +48,44 @@ def test_one_scoped_batch(batch):
         node.parm(key).set.assert_called_once_with(2.5, follow_parm_reference=False)
 
 
+def test_four_sails_one_revision(batch, monkeypatch):
+    from houdini_mcp.transaction_runtime import transaction_manager
+
+    hou, _, _ = batch
+    manager = transaction_manager(server.HOUDINI_HOST, server.HOUDINI_PORT)
+    scoped = Mock(wraps=manager.scoped_revision)
+    monkeypatch.setattr(manager, "scoped_revision", scoped)
+    monkeypatch.setattr(manager, "revision", Mock(side_effect=AssertionError("full scene read")))
+    paths = tuple(f"/obj/sail{i}" for i in range(4))
+    edits = []
+    for path in paths:
+        params = dict.fromkeys(("tx", "ty", "tz", "rx", "ry", "rz"), 0.0)
+        node = MockHouNode(path=path, name=path.split("/")[-1], node_type="geo", params=params)
+        hou.add_node(node)
+        for key in params:
+            parm = node.parm(key)
+            parm.node.return_value = node
+            parm.parmTemplate.return_value.type.return_value = "Float"
+            parm.keyframes.return_value = ()
+            parm.isLocked.return_value = False
+            parm.eval.side_effect = lambda n=node, k=key: n._params[k]
+
+            def write(value, *, follow_parm_reference, n=node, k=key):
+                assert not follow_parm_reference
+                n._params[k] = value
+
+            parm.set = Mock(side_effect=write)
+            edits.append({"node_path": path, "param_name": key, "value": len(edits) + 1})
+
+    result = server.set_parameters(edits)
+    assert result["verified"] == 24
+    assert result["_transaction"]["affected_paths"] == list(paths)
+    scoped.assert_called_once_with(paths)
+    assert len(hou.undos.closed_groups) == 1
+    for edit in edits:
+        assert hou.node(edit["node_path"]).parm(edit["param_name"]).eval() == edit["value"]
+
+
 def test_reject_before_first_write(batch):
     hou, node, edits = batch
     for bad in ([], edits * 2, [*edits, {}], [edits[0], dict(edits[1], value=float("nan"))]):
