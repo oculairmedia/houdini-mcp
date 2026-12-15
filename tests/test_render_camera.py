@@ -14,7 +14,8 @@ import pytest
 from fastmcp import Client
 
 from houdini_mcp import application, connection, server
-from houdini_mcp.core.camera import validate_capture
+from houdini_mcp.adapters.camera import _capture
+from houdini_mcp.core.camera import MAX_BYTES, validate_capture, validate_png
 
 CAM = "/obj/cam_polder_spring"
 
@@ -62,6 +63,43 @@ def scene(monkeypatch):
     rop.destroy.assert_called_once()
     out.createNode.assert_called_once_with("opengl")
     cam.parm.assert_not_called()
+
+
+def test_host_capture_cleanup(scene):
+    hou, rop = scene
+    assert _capture(hou, CAM, 16, 64, 64, MAX_BYTES) == PNG
+    path = Path(rop.parm("picture").set.call_args.args[0])
+    assert not path.parent.exists()
+    rop.render.assert_called_once_with(frame_range=(16, 16), ignore_inputs=True)
+
+
+@pytest.mark.parametrize("failure", ["binding", "picture", "errors"])
+def test_host_capture_rejects_invalid_render(scene, failure):
+    hou, rop = scene
+    if failure == "binding":
+        rop.parm("camera").evalAsNode.return_value = None
+    elif failure == "picture":
+        rop.parm("picture").evalAsString.side_effect = lambda: "wrong.png"
+    else:
+        rop.errors.return_value = ("render failed",)
+    with pytest.raises((ValueError, RuntimeError)):
+        _capture(hou, CAM, 16, 64, 64, MAX_BYTES)
+    if failure != "errors":
+        rop.render.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "pixels",
+    [
+        b"bad",
+        zlib.compress(bytes(65)),
+        zlib.compress(bytes(65 * 64 + 1)),
+        zlib.compress(b"\x05" + bytes(65 * 64 - 1)),
+    ],
+)
+def test_invalid_pixels_with_valid_chunk_checksums(pixels):
+    with pytest.raises(ValueError, match="pixel data|scanline filter"):
+        validate_png(PNG[:33] + chunk(b"IDAT", pixels) + PNG[-12:], [64, 64])
 
 
 @pytest.mark.asyncio
