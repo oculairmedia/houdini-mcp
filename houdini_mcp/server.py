@@ -1035,6 +1035,25 @@ def reorder_inputs(node_path: str, new_order: list[int]) -> dict[str, Any]:
 
 
 @mcp.tool
+def validate_motion(
+    node_path: str,
+    frames: list[StrictInt],
+    max_distance_per_frame: float,
+    loop_tolerance: float | None = None,
+) -> dict[str, Any]:
+    """Check stable integer point IDs and SOP-local displacement at 2-64 increasing frames.
+
+    Optionally compare first and last positions; include the repeated endpoint for a loop.
+    This samples markers, not swept collision or motion between samples.
+    """
+    from .motion import validate
+
+    return validate(
+        node_path, frames, max_distance_per_frame, loop_tolerance, HOUDINI_HOST, HOUDINI_PORT
+    )
+
+
+@mcp.tool
 def get_parameter_schema(
     node_path: str, parm_name: str | None = None, max_parms: int = 100
 ) -> dict[str, Any]:
