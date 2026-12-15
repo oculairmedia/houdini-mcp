@@ -1207,8 +1207,12 @@ async def get_geo_summary(
         return application.geometry_census(
             node_paths, counts_by_prim_attribute, HOUDINI_HOST, HOUDINI_PORT
         )
-    if node_path is None or counts_by_prim_attribute is not None:
-        raise ValueError("Provide node_path or use node_paths for an attribute census")
+    if counts_by_prim_attribute is not None:
+        raise ValueError(
+            "counts_by_prim_attribute requires batch mode: use node_paths=[path] instead of node_path"
+        )
+    if node_path is None:
+        raise ValueError("Provide node_path or node_paths")
     return await application.get_geo_summary(
         node_path,
         max_sample_points,
