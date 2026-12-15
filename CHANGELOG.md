@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-15
+
 ### Added
+
+- Batch SOP counts and material histograms with `get_geo_summary(node_paths=...)`.
+- Inspect merged inputs with `validate_geometry(split_by_input=True)` and flag
+  inverted exterior shells with `require_outward=True`.
+- Named camera PNG captures with frame, checksum and backface culling metadata.
+  Face diagnostics report visible pixel percentages separately from winding.
+- Edit static scalar parameters in one undo group with `set_parameters` or
+  replace exact lines in a static string with `patch_parameter_lines`.
+- Optional companion job tracking and staged review. The core server does not
+  require a companion installation. Use only with trusted scripts and callers.
 
 - **Remote hrpyc listener activation** (`houdini_mcp_plugin.listener`): the
   Houdini plugin can now start/stop/reload a remotely reachable hrpyc listener
