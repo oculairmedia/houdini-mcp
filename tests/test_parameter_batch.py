@@ -37,6 +37,23 @@ def batch(mock_connection, monkeypatch, tmp_path):
     return hou, node, edits
 
 
+@pytest.mark.parametrize(
+    "case,reason", [("missing", "not found"), ("locked", "Locked"), ("keyed", "Keyed")]
+)
+def test_target_diagnostic(batch, case, reason):
+    hou, node, edits = batch
+    if case == "missing":
+        edits[1]["param_name"] = "label"
+    elif case == "locked":
+        node.parm("ty").isLocked.return_value = True
+    else:
+        node.parm("ty").keyframes.return_value = (object(),)
+    result = server.set_parameters(edits)
+    assert reason in result["message"] and f"/obj/a/{edits[1]['param_name']}" in result["message"]
+    assert not hou.undos.closed_groups
+    node.parm("tx").set.assert_not_called()
+
+
 def test_one_scoped_batch(batch):
     hou, node, edits = batch
     result = server.set_parameters(edits)
