@@ -58,6 +58,30 @@ def test_reject_before_first_write(batch):
     assert not hou.undos.closed_groups
 
 
+def test_relative_target_rejected_before_writes(batch):
+    hou, node, edits = batch
+    edits[1]["node_path"] = "relative"
+    assert server.set_parameters(edits)["outcome"] == "not_applied"
+    node.parm("tx").set.assert_not_called()
+    assert not hou.undos.closed_groups
+
+
+def test_callback_change_blocks_second_write(batch):
+    hou, node, edits = batch
+    first = node.parm("tx")
+    write = first.set.side_effect
+
+    def change_neighbor(*args, **kwargs):
+        write(*args, **kwargs)
+        node._params["ty"] = 9.0
+
+    first.set.side_effect = change_neighbor
+    result = server.set_parameters(edits)
+    assert result["transaction_aborted"]
+    node.parm("ty").set.assert_not_called()
+    assert hou.undos.performed_undos == 1
+
+
 def test_ignored_second_write_triggers_rollback(batch):
     hou, node, edits = batch
     node.parm("ty").set = Mock()
