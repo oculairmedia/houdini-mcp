@@ -44,9 +44,21 @@ def parm(monkeypatch):
     return p
 
 
-def test_reject_before_transaction(parm):
-    parm.isLocked.return_value = True
+@pytest.mark.parametrize("case", ["locked", "missing_node", "missing_parm", "wrong_type"])
+def test_reject_before_transaction(parm, case, monkeypatch):
+    hou = application.ensure_connected("localhost", 18811)
+    if case == "missing_node":
+        hou.node.return_value = None
+    elif case == "missing_parm":
+        hou.node.return_value.parm.return_value = None
+    elif case == "wrong_type":
+        parm.parmTemplate.return_value.type.return_value = hou.parmTemplateType.Float
+    else:
+        parm.isLocked.return_value = True
+    transaction = Mock()
+    monkeypatch.setattr(server, "run_transactional", transaction)
     assert server.patch_parameter_lines("/obj/a", "snippet", EDITS)["outcome"] == "not_applied"
+    transaction.assert_not_called()
     parm.set.assert_not_called()
 
 
@@ -63,3 +75,35 @@ def test_verified_write(parm, mode):
         parm.set.assert_not_called()
     else:
         parm.set.assert_called_once_with("b\na", follow_parm_reference=False)
+
+
+def test_patch_one_scoped_undo_group(mock_connection, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from houdini_mcp.transaction_runtime import reset_transaction_runtime
+    from tests.conftest import MockHouNode
+
+    reset_transaction_runtime()
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit"))
+    node = MockHouNode(path="/obj/a", name="a", node_type="geo", params={"snippet": "a\nb"})
+    mock_connection.add_node(node)
+    mock_connection.undos.areEnabled = lambda: True
+    mock_connection.parmTemplateType = SimpleNamespace(String="String")
+    target = node.parm("snippet")
+    target.parmTemplate.return_value.type.return_value = "String"
+    target.keyframes.return_value = ()
+    target.isLocked.return_value = False
+    target.unexpandedString.side_effect = lambda: node._params["snippet"]
+
+    def write(value, *, follow_parm_reference):
+        assert not follow_parm_reference
+        node._params["snippet"] = value
+
+    target.set = Mock(side_effect=write)
+    result = server.patch_parameter_lines("/obj/a", "snippet", EDITS)
+    assert result["status"] == "success"
+    assert result["matched_lines"] == 2
+    assert result["_transaction"]["affected_paths"] == ["/obj/a"]
+    assert result["_transaction"]["transaction_result"] == "committed"
+    assert len(mock_connection.undos.closed_groups) == 1
+    target.set.assert_called_once_with("b\na", follow_parm_reference=False)
