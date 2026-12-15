@@ -344,10 +344,9 @@ class RemoteListener:
                 try:
                     server = self._build_server(hrpyc, cfg, policy)
                 except OSError as conflict:
-                    occupied = (
-                        conflict.errno in (errno.EADDRINUSE, 10048, 10013)
-                        or getattr(conflict, "winerror", None) in (10048, 10013)
-                    )
+                    occupied = conflict.errno in (errno.EADDRINUSE, 10048, 10013) or getattr(
+                        conflict, "winerror", None
+                    ) in (10048, 10013)
                     if cfg.port != DEFAULT_PORT or not occupied:
                         raise
                     server = self._build_server(hrpyc, replace(cfg, port=0), policy)
