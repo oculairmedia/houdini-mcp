@@ -18,8 +18,12 @@ def prepare(hou, edits):
         if node is None or node.path() != path or (path, name) in targets:
             raise ValueError("Missing, noncanonical or duplicate target")
         parm = node.parm(name)
-        if parm is None or parm.name() != name or parm.keyframes() or parm.isLocked():
-            raise ValueError("Expected an editable static parameter")
+        if parm is None or parm.name() != name:
+            raise ValueError(f"Parameter not found: {path}/{name}")
+        if parm.isLocked():
+            raise ValueError(f"Locked parameter: {path}/{name}")
+        if parm.keyframes():
+            raise ValueError(f"Keyed parameter or expression: {path}/{name}")
         kind = parm.parmTemplate().type()
         if not (
             (kind == kinds.String and isinstance(value, str))

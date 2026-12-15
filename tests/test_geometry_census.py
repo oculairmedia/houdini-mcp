@@ -123,6 +123,12 @@ async def test_large_census_preserves_ordered_prefix(geo, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_single_histogram_guidance():
+    with pytest.raises(ValueError, match=r"node_paths=\[path\] instead of node_path"):
+        await server.get_geo_summary(node_path="/a", counts_by_prim_attribute="material")
+
+
+@pytest.mark.asyncio
 async def test_census_limits(geo):
     assert (await server.get_geo_summary(node_paths=["/a"]))["status"] == "success"
     geo.primStringAttribValues.assert_not_called()
