@@ -100,6 +100,29 @@ async def test_census_transport(geo, profile):
 
 
 @pytest.mark.asyncio
+async def test_large_census_preserves_ordered_prefix(geo, monkeypatch):
+    from houdini_mcp.core.responses import DEFAULT_RESPONSE_CAP_BYTES
+
+    paths = [f"/obj/geo{i}" for i in range(64)]
+    rows = [
+        {
+            "node_path": path,
+            "status": "success",
+            "counts_by_prim_attribute": {"mat": {"x" * 500: 3}},
+        }
+        for path in paths
+    ]
+    monkeypatch.setattr("houdini_mcp.adapters.census.census", lambda *_: rows)
+    report = await server.get_geo_summary(node_paths=paths, counts_by_prim_attribute="mat")
+    assert len(json.dumps(report).encode()) <= DEFAULT_RESPONSE_CAP_BYTES
+    assert report["nodes_truncated"] is True
+    assert report["nodes_original_count"] == len(paths)
+    count = report["nodes_preserved_count"]
+    assert 0 < count < len(paths)
+    assert report["nodes"] == rows[:count]
+
+
+@pytest.mark.asyncio
 async def test_census_limits(geo):
     assert (await server.get_geo_summary(node_paths=["/a"]))["status"] == "success"
     geo.primStringAttribValues.assert_not_called()

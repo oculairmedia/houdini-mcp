@@ -92,7 +92,7 @@ def geometry_census(
     rows = census(hou, get_connection(), paths, attribute)
     successes = sum(row["status"] == "success" for row in rows)
     status = "success" if successes == len(paths) else "partial" if successes else "error"
-    return {"status": status, "nodes": rows}
+    return apply_response_cap({"status": status, "nodes": rows})
 
 
 async def get_geo_summary(
