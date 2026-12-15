@@ -77,6 +77,13 @@ def test_input_orientation(network, inspect_parts):
     assert report["parts"]["/canvas"]["orientation_counts"]["inward"] == 1
 
 
+def test_split_exterior_gate(network):
+    report = server.validate_geometry(["/OUT"], require_outward=True, split_by_input=True)
+    assert report["status"] == "fail"
+    assert report["offending_nodes"] == ["/canvas"]
+    assert report["parts"]["/stock"]["status"] == "pass"
+
+
 def test_invalid_graphs(network):
     for paths in ([], ["/OUT", "/stock"], ["/stock"], ["/missing"]):
         with pytest.raises(ValueError):

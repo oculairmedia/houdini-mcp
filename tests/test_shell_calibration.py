@@ -58,19 +58,24 @@ class Mesh:
             )
 
 
-@pytest.mark.parametrize("case", ["clean", "cavity", "open", "far_point", "conflict"])
-def test_shell_verdict(case):
+@pytest.fixture
+def calibrated_hou():
     def verb(name):
         return SimpleNamespace(
             setParms=lambda _: None, execute=lambda geo, _: geo.cube(reverse=name == "reverse")
         )
 
-    hou = SimpleNamespace(
+    return SimpleNamespace(
         Geometry=Mesh,
         Polygon=SimpleNamespace,
         sopNodeTypeCategory=lambda: SimpleNamespace(nodeVerb=verb),
         isUIAvailable=lambda: False,
     )
+
+
+@pytest.mark.parametrize("case", ["clean", "cavity", "open", "far_point", "conflict"])
+def test_shell_verdict(case, calibrated_hou):
+    hou = calibrated_hou
     mesh = Mesh()
     mesh.cube()
     if case == "cavity":
@@ -96,3 +101,53 @@ def test_shell_verdict(case):
         assert report["status"] == "pass" and part["shells"][0]["signed_volume"] == pytest.approx(
             -8
         )
+
+
+def test_sail_exterior_contract(calibrated_hou, monkeypatch):
+    import builtins
+
+    from houdini_mcp import connection, server
+
+    meshes = {}
+    for name, sides, reverse in [("stock", 8, True), ("canvas", 4, True), ("fixed", 8, False)]:
+        mesh = Mesh()
+        for z in (0, 10):
+            for i in range(sides):
+                angle = 2 * np.pi * i / sides
+                mesh.point([np.cos(angle), 0.1 * np.sin(angle), z])
+        faces = [list(range(sides)), list(reversed(range(sides, 2 * sides)))]
+        for i in range(sides):
+            j = (i + 1) % sides
+            faces.append([i, i + sides, j + sides, j])
+        for index, ids in enumerate(faces):
+            points = [mesh.vertices[i] for i in (ids[::-1] if reverse else ids)]
+            mesh.faces.append(
+                SimpleNamespace(
+                    number=lambda n=index: n,
+                    points=lambda ps=points: ps,
+                    isClosed=lambda: True,
+                    intrinsicValue=lambda _: 1.0,
+                )
+            )
+        meshes["/obj/" + name] = mesh
+
+    calibrated_hou.node = lambda path: SimpleNamespace(
+        geometry=lambda: meshes[path], errors=lambda: ()
+    )
+    monkeypatch.setattr(connection, "ensure_connected", lambda *_: calibrated_hou)
+    monkeypatch.setattr(connection, "get_connection", lambda: SimpleNamespace(builtin=builtins))
+    assert server.validate_geometry(list(meshes))["status"] == "unknown"
+    result = server.validate_geometry(list(meshes), require_outward=True)
+    assert result["status"] == "fail"
+    assert result["offending_nodes"] == ["/obj/stock", "/obj/canvas"]
+    assert result["parts"]["/obj/fixed"]["status"] == "pass"
+
+    # A separate shell with conflicting edges already puts this node on the list.
+    stock = meshes["/obj/stock"]
+    stock.cube()
+    stock.faces[-1].points().reverse()
+    mixed = server.validate_geometry(["/obj/stock"], require_outward=True)
+    part = mixed["parts"]["/obj/stock"]
+    assert part["totals"]["winding_conflicts"] > 0
+    assert part["orientation_counts"]["inward"] == 1
+    assert mixed["offending_nodes"] == ["/obj/stock"]

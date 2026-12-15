@@ -261,7 +261,13 @@ def inspect_geometry(hou, paths, compact=False, snapshot=None, split_by_input=Fa
 
 
 def validate(
-    paths: list[str], host: str, port: int, compact: bool = False, *, split_by_input: bool = False
+    paths: list[str],
+    host: str,
+    port: int,
+    compact: bool = False,
+    *,
+    require_outward: bool = False,
+    split_by_input: bool = False,
 ) -> dict:
     from .connection import ensure_connected, get_connection
 
@@ -274,4 +280,10 @@ def validate(
     report = json.loads(ns["inspect_geometry"](hou, tuple(paths), compact, None, split_by_input))
     if not isinstance(report, dict):
         raise ValueError("Invalid geometry report")
+    if require_outward:
+        for path, part in report["parts"].items():
+            if part.get("orientation_counts", {}).get("inward", 0):
+                part["status"] = report["status"] = "fail"
+                if path not in report["offending_nodes"]:
+                    report["offending_nodes"].append(path)
     return report
