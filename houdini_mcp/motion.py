@@ -21,6 +21,7 @@ def sample(hou, path, frames, speed_limit, closure):
     digest = hashlib.sha256()
     first = previous = None
     peak = 0.0
+    gap_peak = 0.0
     frame = None
     try:
         node = hou.node(path)
@@ -33,7 +34,7 @@ def sample(hou, path, frames, speed_limit, closure):
             geo = source.freeze()
             size = geo.intrinsicValue("pointcount")
             if not 0 < size <= 4096:
-                raise ValueError("Expected 1-4096 markers")
+                raise ValueError("Expected 1-4096 marker points")
             attr = geo.findPointAttrib("id")
             if (
                 attr is None
@@ -41,7 +42,10 @@ def sample(hou, path, frames, speed_limit, closure):
                 or attr.isArrayType()
                 or attr.dataType() != hou.attribData.Int
             ):
-                raise ValueError("Expected scalar integer point id")
+                raise ValueError(
+                    'Expected an integer point attribute named "id" on a marker SOP; '
+                    "mesh nodes are not sampled"
+                )
             ids = geo.pointIntAttribValues("id")
             xyz = geo.pointFloatAttribValues("P")
             if (
@@ -66,9 +70,14 @@ def sample(hou, path, frames, speed_limit, closure):
                         "missing_ids": sorted(first.keys() - points.keys())[:16],
                         "added_ids": sorted(points.keys() - first.keys())[:16],
                     }
+                span = frame - frames[index - 1]
                 for key, pos in points.items():
-                    speed = math.dist(pos, previous[key]) / (frame - frames[index - 1])
-                    peak = max(peak, speed)
+                    speed = math.dist(pos, previous[key]) / span
+                    # A chord over a gap is only a lower bound on per-frame motion.
+                    if span == 1:
+                        peak = max(peak, speed)
+                    else:
+                        gap_peak = max(gap_peak, speed)
                     if speed > speed_limit:
                         return {
                             **result,
@@ -76,9 +85,15 @@ def sample(hou, path, frames, speed_limit, closure):
                             "reason": "Displacement exceeded",
                             "id": key,
                             "distance_per_frame": speed,
+                            "frame_span": span,
                         }
             previous = points
-        result["peak_distance_per_frame"] = peak
+        gapped = any(b - a != 1 for a, b in zip(frames, frames[1:], strict=False))
+        result["peak_distance_per_frame"] = (
+            None if all(b - a != 1 for a, b in zip(frames, frames[1:], strict=False)) else peak
+        )
+        if gapped:
+            result["peak_mean_over_gap"] = gap_peak
         if closure is not None:
             for key, pos in points.items():
                 gap = math.dist(pos, first[key])
@@ -95,6 +110,11 @@ def sample(hou, path, frames, speed_limit, closure):
             **result,
             "reason": str(exc)[:160],
             "unavailable_frame": frame,
+        }
+    if gapped:
+        return {
+            **result,
+            "reason": "Non-consecutive frames cannot bound per-frame displacement",
         }
     return {**result, "status": "pass"}
 

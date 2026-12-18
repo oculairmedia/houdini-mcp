@@ -134,7 +134,7 @@ def transactional_tool(
         ) as transaction:
             result: dict[str, Any] = {}
             yield result
-            if tool == "patch_parameter_lines" and result.get("outcome") == "not_applied":
+            if result.get("outcome") == "not_applied":
                 transaction.record.result = "not_applied"
             if tool == "create_node" and result.get("node_path"):
                 transaction.record.affected_paths.append(result["node_path"])
@@ -169,7 +169,8 @@ def run_transactional(
             tool, host=host, port=port, affected_paths=affected_paths
         ) as container:
             result = operation()
-            if tool == "patch_parameter_lines" and result.get("outcome") == "not_applied":
+            # Validation before any write: nothing to roll back and safe to retry.
+            if result.get("outcome") == "not_applied":
                 container.update(result)
                 return container
             if result.get("status") in {"error", "partial"}:

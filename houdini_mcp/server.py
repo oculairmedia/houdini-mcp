@@ -1101,10 +1101,13 @@ def validate_motion(
     max_distance_per_frame: float,
     loop_tolerance: float | None = None,
 ) -> dict[str, Any]:
-    """Check stable integer point IDs and SOP-local displacement at 2-64 increasing frames.
+    """Check marker motion at 2-64 increasing frames in SOP-local space.
 
-    Optionally compare first and last positions; include the repeated endpoint for a loop.
-    This samples markers, not swept collision or motion between samples.
+    Requires a marker SOP with 1-4096 points and an integer point attribute "id";
+    mesh nodes are not sampled. Per-frame limits are proven only by consecutive
+    frames. Any gap returns unknown with peak_mean_over_gap, a lower bound, but a
+    gap chord that already exceeds the limit fails. Optionally compare first and
+    last positions; include the repeated endpoint for a loop. Not swept collision.
     """
     from .motion import validate
 

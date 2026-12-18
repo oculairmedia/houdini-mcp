@@ -65,11 +65,19 @@ def connect_nodes(
     # Get both nodes
     src_node = hou.node(src_path)
     if src_node is None:
-        return {"status": "error", "message": f"Source node not found: {src_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Source node not found: {src_path}",
+        }
 
     dst_node = hou.node(dst_path)
     if dst_node is None:
-        return {"status": "error", "message": f"Destination node not found: {dst_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Destination node not found: {dst_path}",
+        }
 
     # Validate compatible node types
     # Get category name (e.g., "Sop", "Object", "Dop")
@@ -327,7 +335,11 @@ def disconnect_node_input(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     # Check if input exists and is connected
     inputs = node.inputs()
@@ -435,7 +447,11 @@ def set_node_flags(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     flags_set: dict[str, bool] = {}
     flags_unavailable: list[str] = []
@@ -551,7 +567,11 @@ def reorder_inputs(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     # Get current inputs
     current_inputs = node.inputs()

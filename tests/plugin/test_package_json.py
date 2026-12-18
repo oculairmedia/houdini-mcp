@@ -69,3 +69,19 @@ def test_pythonpath_entry_finds_plugin_package(installed):
     assert spec["method"] == "prepend"
     assert entry.is_dir()
     assert (entry / "houdini_mcp_plugin" / "__init__.py").is_file()
+
+
+def test_start_remote_warns_before_known_windows_crash():
+    """houdini-mcp-f5p: never start the plugin listener without a warning."""
+    import ast
+    import re
+
+    shelf = (PLUGIN_SRC / "toolbar" / "houdini_mcp.shelf").read_text(encoding="utf-8")
+    tool = shelf[shelf.index('<tool name="hrpyc_start"') :]
+    script = re.search(r"<!\[CDATA\[\nimport hou(.*?)\]\]></script>", tool, re.S).group(1)
+    ast.parse("import hou" + script)
+    # The warning text spans adjacent string literals in the shelf script.
+    assert script.index("has crashed Houdini") < script.index(
+        "status = start_hrpyc_server(port=port)"
+    )
+    assert "default_choice=1" in script and "hrpyc.start_server" in script

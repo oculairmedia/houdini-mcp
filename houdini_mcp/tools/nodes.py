@@ -86,7 +86,11 @@ def create_node(
 
     parent = hou.node(parent_path)
     if parent is None:
-        return {"status": "error", "message": f"Parent node not found: {parent_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Parent node not found: {parent_path}",
+        }
 
     node = parent.createNode(node_type, name) if name else parent.createNode(node_type)
     # Move only this node, never rearrange the artist's existing network.
@@ -134,7 +138,11 @@ def get_node_info(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     # Compact mode: minimal response with just essential info
     if compact:
@@ -299,7 +307,11 @@ def delete_node(node_path: str, host: str = "localhost", port: int = 18811) -> d
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     node_name = node.name()
     node.destroy()
@@ -482,7 +494,11 @@ def list_children(
 
     parent = hou.node(node_path)
     if parent is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     children_list: list[dict[str, Any]] = []
     nodes_collected = 0
@@ -627,7 +643,11 @@ def find_nodes(
 
     root = hou.node(root_path)
     if root is None:
-        return {"status": "error", "message": f"Root node not found: {root_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Root node not found: {root_path}",
+        }
 
     # Backward-compatible aliases: limit/cursor take precedence over max_results/offset
     if limit is not None:
