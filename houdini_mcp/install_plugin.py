@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import sys
+import tempfile
 from pathlib import Path
 
 PACKAGE_FILE = "houdini_mcp.json"
@@ -90,10 +91,15 @@ def install(prefs: Path, root: Path | None = None, force: bool = False) -> dict:
                 "rerun with --force to replace it"
             )
     packages.mkdir(parents=True, exist_ok=True)
-    # Write beside the target, then swap, so Houdini never sees a partial file.
-    temp = target.with_name(f".{PACKAGE_FILE}.tmp")
+    # Write a uniquely named sibling, then swap, so Houdini never sees a partial
+    # file and overlapping runs never share or delete each other's temp file.
+    # Overlapping runs can still race between the check and the swap; this is a
+    # one-shot setup command, so the last writer wins without a lock.
+    fd, name = tempfile.mkstemp(prefix=f".{PACKAGE_FILE}.", suffix=".tmp", dir=packages)
+    temp = Path(name)
     try:
-        temp.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(data, indent=4) + "\n")
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)

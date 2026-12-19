@@ -132,7 +132,27 @@ def test_failed_write_keeps_previous_descriptor(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         install_plugin.install(tmp_path, force=True)
     assert target.read_text(encoding="utf-8") == before
-    assert not list(target.parent.glob(".houdini_mcp.json.tmp"))
+    assert not list(target.parent.glob(".houdini_mcp.json.*.tmp"))
+
+
+def test_overlapping_installs_use_separate_temp_files(tmp_path, monkeypatch):
+    """Review: a second run must not reuse or delete the first run's temp file."""
+    seen = []
+    real_replace = install_plugin.os.replace
+
+    def record(src, dst):
+        seen.append(Path(src).name)
+        if len(seen) == 1:
+            # Start an overlapping install before the first one swaps in.
+            install_plugin.install(tmp_path, force=True)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(install_plugin.os, "replace", record)
+    install_plugin.install(tmp_path, force=True)
+    assert len(seen) == 2 and seen[0] != seen[1]
+    target = tmp_path / "packages" / "houdini_mcp.json"
+    assert json.loads(target.read_text(encoding="utf-8"))["hpath"] == ROOT.resolve().as_posix()
+    assert not list(target.parent.glob(".houdini_mcp.json.*.tmp"))
 
 
 def test_cli_force_flag(tmp_path, capsys):
