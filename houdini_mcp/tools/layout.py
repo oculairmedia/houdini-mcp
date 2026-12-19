@@ -50,7 +50,11 @@ def layout_children(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     children = node.children()
     child_count = len(children)
@@ -115,7 +119,11 @@ def set_node_color(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     # Validate color values
     if len(color) != 3:
@@ -167,7 +175,11 @@ def set_node_position(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     # Create position vector and set it
     position = hou.Vector2(x, y)
@@ -218,14 +230,22 @@ def create_network_box(
 
     parent = hou.node(parent_path)
     if parent is None:
-        return {"status": "error", "message": f"Parent node not found: {parent_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Parent node not found: {parent_path}",
+        }
 
     # Validate all nodes exist and are children of parent
     nodes = []
     for path in node_paths:
         node = hou.node(path)
         if node is None:
-            return {"status": "error", "message": f"Node not found: {path}"}
+            return {
+                "status": "error",
+                "outcome": "not_applied",
+                "message": f"Node not found: {path}",
+            }
         # Check if it's a child of the parent
         if node.parent().path() != parent_path:
             return {

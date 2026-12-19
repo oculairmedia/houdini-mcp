@@ -20,7 +20,7 @@ logger = logging.getLogger("houdini_mcp.tools.parameters")
 
 
 def _missing_parameter(node: Any, name: str, message: str) -> dict[str, Any]:
-    result: dict[str, Any] = {"status": "error", "message": message}
+    result: dict[str, Any] = {"status": "error", "outcome": "not_applied", "message": message}
     if not name or len(name) > 128:
         return result
     try:
@@ -59,7 +59,11 @@ def set_parameter(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     parm = node.parm(param_name)
     if parm is None:
@@ -75,6 +79,7 @@ def set_parameter(
         else:
             return {
                 "status": "error",
+                "outcome": "not_applied",
                 "message": f"Parameter {param_name} is a tuple, provide a list/tuple value",
             }
     else:
@@ -163,7 +168,11 @@ def get_parameter_schema(
 
     node = hou.node(node_path)
     if node is None:
-        return {"status": "error", "message": f"Node not found: {node_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Node not found: {node_path}",
+        }
 
     parameters: list[dict[str, Any]] = []
 

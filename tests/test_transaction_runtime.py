@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from houdini_mcp import server
 from houdini_mcp.transaction_runtime import reset_transaction_runtime, transaction_manager
 
@@ -275,11 +277,27 @@ def test_error_result_is_not_recorded_as_committed(mock_connection, monkeypatch,
 
     result = call_tool(server.create_node, "geo", parent_path="/missing")
 
-    assert result["status"] == "error"
-    assert result["transaction_aborted"] is True
+    # Missing parent is rejected before any write, so nothing is rolled back.
+    assert result["status"] == "error" and result["outcome"] == "not_applied"
     manager = transaction_manager("localhost", 18811)
-    assert manager.history[-1].result == "rolled_back"
+    assert manager.history[-1].result == "not_applied"
+    assert mock_connection.undos.performed_undos == 0
     assert not any(record.result == "committed" for record in manager.history)
+
+    failed = server_run_failed_write()
+    assert failed["transaction_aborted"] is True
+    assert manager.history[-1].result == "rolled_back"
+
+
+def server_run_failed_write():
+    from houdini_mcp import transaction_runtime as runtime
+
+    return runtime.run_transactional(
+        "create_node",
+        lambda: {"status": "error", "message": "write failed"},
+        host="localhost",
+        port=18811,
+    )
 
 
 def test_material_parameter_change_affects_scene_revision(mock_connection, monkeypatch, tmp_path):
@@ -364,3 +382,29 @@ def test_core_mutating_wrappers_are_transactional():
         name for name in names if "run_transactional" not in tool_source(getattr(server, name))
     }
     assert not missing, f"Mutating wrappers bypass transaction runtime: {sorted(missing)}"
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("set_parameter", ("/obj/missing", "tx", 1.0)),
+        ("set_parameter", ("/obj/geo1", "missing", 1.0)),
+        ("delete_node", ("/obj/missing",)),
+        ("connect_nodes", ("/obj/missing", "/obj/geo1")),
+    ],
+)
+def test_prewrite_validation_is_not_applied(mock_connection, monkeypatch, tmp_path, name, args):
+    """A2: rejected requests must stay retry-safe even with an artist undo entry on top."""
+    from tests.conftest import MockHouNode
+
+    reset_transaction_runtime()
+    monkeypatch.setenv("HOUDINI_MCP_TRANSACTION_AUDIT", str(tmp_path / "audit.jsonl"))
+    mock_connection.add_node(
+        MockHouNode(path="/obj/geo1", name="geo1", node_type="geo", params={"tx": 0.0})
+    )
+    monkeypatch.setattr(mock_connection.undos, "undoLabels", lambda: ["Artist edit"])
+    result = call_tool(getattr(server, name), *args)
+    assert result["status"] == "error" and result["outcome"] == "not_applied"
+    assert "retry_safe" not in result and "rollback_error" not in result
+    assert result["_transaction"]["transaction_result"] == "not_applied"
+    assert mock_connection.undos.performed_undos == 0
