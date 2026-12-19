@@ -11,13 +11,30 @@ EDITS = [{"find": "a", "replace": "b"}, {"find": "b", "replace": "a"}]
 @pytest.mark.parametrize("ending", "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 def test_line_boundaries(ending):
     assert patch_lines(f"a{ending}b", EDITS) == f"b{ending}a"
-    for field in ("find", "replace"):
-        with pytest.raises(ValueError, match="single-line"):
-            patch_lines(f"a{ending}b", [{**EDITS[0], field: "a" + ending}])
+    # A trailing break leaves an empty find line; only "\n" may join lines.
+    with pytest.raises(ValueError, match="whole lines joined"):
+        patch_lines(f"a{ending}b", [{**EDITS[0], "find": "a" + ending}])
+    if ending != "\n":
+        with pytest.raises(ValueError, match="whole lines joined"):
+            patch_lines(f"a{ending}b", [{**EDITS[0], "replace": "a" + ending}])
 
 
 def test_simultaneous_patch():
     assert patch_lines("a\r\n a\nb", EDITS) == "b\r\n a\na"
+
+
+def test_multiline_statement_patch():
+    """E10: replace one statement that spans two source lines in one edit."""
+    vex = "int n = 4;\r\nfloat r = fit(@P.y,\r\n    0, 1, 0, n);\r\nv@N = 0;\r\n"
+    edits = [
+        {"find": "float r = fit(@P.y,\n    0, 1, 0, n);", "replace": "float r = 1.0;"},
+        {"find": "int n = 4;", "replace": "int n = 4;\nint m = 2;"},
+    ]
+    assert patch_lines(vex, edits) == "int n = 4;\r\nint m = 2;\r\nfloat r = 1.0;\r\nv@N = 0;\r\n"
+
+
+def test_multiline_find_at_end_without_newline():
+    assert patch_lines("a\nb\nc", [{"find": "b\nc", "replace": "x"}]) == "a\nx"
 
 
 @pytest.mark.parametrize(
@@ -29,10 +46,16 @@ def test_simultaneous_patch():
         ("a\na\nb", EDITS),
         ("a\nb", EDITS * 2),
         ("a", [{"find": "a", "replace": "a"}]),
-        ("a", [{"find": "a", "replace": "x\ny"}]),
+        ("a\nb\nc", [{"find": "a\nb", "replace": "x"}, {"find": "b\nc", "replace": "y"}]),
+        ("a\nb\na\nb", [{"find": "a\nb", "replace": "x"}]),
+        ("a\nb", [{"find": "a\n\nb", "replace": "x"}]),
+        ("a\nb", [{"find": "a\nc", "replace": "x"}]),
+        ("a", [{"find": "a", "replace": 1}]),
+        ("a", [{"find": ["a"], "replace": "x"}]),
     ],
 )
 def test_invalid_patch(text, edits):
+    """Missing, ambiguous, overlapping and non-adjacent runs are all rejected."""
     with pytest.raises(ValueError):
         patch_lines(text, edits)
 

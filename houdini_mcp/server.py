@@ -277,8 +277,10 @@ def patch_parameter_lines(
 ) -> dict[str, Any]:
     """Replace 1-64 exact whole lines in a static string parameter in one write.
 
-    Each {find, replace} targets exactly one original line, including indentation
-    but excluding line endings. No regex or cascading replacements.
+    Each find is one or more whole lines joined by "\n", including indentation but
+    excluding line endings. It must match one run of consecutive original lines
+    exactly; ambiguous, missing or overlapping runs are rejected. replace may span
+    lines and keeps the original line ending style. No regex or cascading edits.
     """
     from .application import prepare_line_patch
 
