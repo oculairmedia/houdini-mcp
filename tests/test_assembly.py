@@ -163,11 +163,16 @@ def test_invalid_mesh_and_pair_budget():
         surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=0)
 
 
-def test_exact_budget_bounds_candidates_not_just_batches():
-    """Review: three coincident pairs must not be evaluated under a budget of one."""
-    with pytest.raises(ValueError, match="over 1 candidate pairs of 3"):
-        surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=1)
-    assert surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=3)["evaluated_pairs"] == 3
+def test_exact_budget_caps_evaluations_and_allows_proven_answers():
+    """Review: never exceed max_exact, but return when the evaluated pairs prove it."""
+    proven = surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=1)
+    assert proven["gap"] == 0 and proven["evaluated_pairs"] == 1
+    # Boxes overlap but surfaces sit 1/sqrt(2) apart, so one check cannot prove it.
+    corner = np.array([[[1.5, 1.5, 0], [3, 3, 0], [3, 1.5, 0]]])
+    with pytest.raises(ValueError, match="1 nearest candidates of 3 could not prove"):
+        surface_gap(np.repeat(BASE, 3, axis=0), corner, max_exact=1)
+    full = surface_gap(np.repeat(BASE, 3, axis=0), corner, max_exact=3)
+    assert full["gap"] == pytest.approx(2**-0.5) and full["evaluated_pairs"] <= 3
 
 
 @pytest.mark.parametrize("x", [1000.2, 1e6 + 0.2])

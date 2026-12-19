@@ -38,8 +38,13 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
         d = cen_a[i : i + rows, None] - cen_b[None]
         upper = min(upper, float(np.sqrt((d * d).sum(-1)).min()))
     upper += slack
-    keep_i, keep_j, bound = [], [], []
-    kept = 0
+    # Keep only the max_exact nearest candidates; remember the smallest bound
+    # among those dropped. Memory stays bounded, and an answer still counts as
+    # exact when no dropped candidate could beat it.
+    ia = np.empty(0, dtype=np.intp)
+    jb = np.empty(0, dtype=np.intp)
+    bound = np.empty(0)
+    dropped = float("inf")
     for i in range(0, len(a), rows):
         gap = np.maximum(
             0,
@@ -49,17 +54,15 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
         )
         lower = np.maximum(0, np.sqrt((gap * gap).sum(-1)) - slack)
         ii, jj = np.nonzero(lower <= upper)
-        kept += len(ii)
-        # Bound memory before materialising candidates for the exact search.
-        if kept > max_exact:
-            raise ValueError(
-                f"Exact pair budget exceeded: over {max_exact} candidate pairs of {pairs}. "
-                "Isolate the touching region, then measure again"
-            )
-        keep_i.append(ii + i)
-        keep_j.append(jj)
-        bound.append(lower[ii, jj])
-    ia, jb, bound = (np.concatenate(x) for x in (keep_i, keep_j, bound))
+        ia = np.concatenate([ia, ii + i])
+        jb = np.concatenate([jb, jj])
+        bound = np.concatenate([bound, lower[ii, jj]])
+        if len(bound) > max_exact:
+            nearest = np.argpartition(bound, max_exact - 1)[:max_exact] if max_exact else []
+            rest = np.ones(len(bound), dtype=bool)
+            rest[nearest] = False
+            dropped = min(dropped, float(bound[rest].min()))
+            ia, jb, bound = ia[nearest], jb[nearest], bound[nearest]
     order = np.argsort(bound, kind="stable")
     ia, jb, bound = ia[order], jb[order], bound[order]
     best = float("inf")
@@ -124,6 +127,11 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
                     )
         if best == 0:
             break
+    if dropped**2 < best:
+        raise ValueError(
+            f"Exact pair budget exceeded: {max_exact} nearest candidates of {pairs} "
+            "could not prove the minimum. Isolate the touching region, then measure again"
+        )
     if witness is None:
         raise ValueError("No finite surface distance")
     return {
