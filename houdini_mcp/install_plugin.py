@@ -34,15 +34,26 @@ def default_prefs(
     system: str | None = None,
     home: Path | None = None,
     override: str | None = None,
+    env_home: str | None = None,
 ) -> Path:
-    """Houdini's own preference folder; ``override`` mirrors HOUDINI_USER_PREF_DIR."""
+    """Houdini's own preference folder.
+
+    ``override`` mirrors HOUDINI_USER_PREF_DIR and ``env_home`` mirrors HOME,
+    which Houdini uses on Windows in place of the Documents folder.
+    """
     if override:
         return Path(override.replace("__HVER__", version))
-    home = home or Path.home()
     system = system or platform.system()
     if system == "Windows":
-        return home / "Documents" / f"houdini{version}"
+        if env_home:
+            return Path(env_home) / f"houdini{version}"
+        return (home or Path.home()) / "Documents" / f"houdini{version}"
+    home = home or Path.home()
     if system == "Darwin":
+        # Houdini prefers ~/houdiniX.Y when it already exists.
+        legacy = home / f"houdini{version}"
+        if legacy.is_dir():
+            return legacy
         return home / "Library" / "Preferences" / "houdini" / version
     return home / f"houdini{version}"
 
@@ -50,6 +61,12 @@ def default_prefs(
 def descriptor(root: Path) -> dict:
     # Forward slashes are valid on Windows and avoid JSON escape mistakes.
     base = root.resolve().as_posix()
+    if "$" in base:
+        # Houdini expands $NAME in package values, which would redirect the path.
+        raise ValueError(
+            f"Checkout path {base} contains '$', which Houdini would expand; "
+            "move the checkout or install the plugin manually"
+        )
     return {
         "env": [{"PYTHONPATH": {"value": f"{base}/python", "method": "prepend"}}],
         "hpath": base,
@@ -57,12 +74,29 @@ def descriptor(root: Path) -> dict:
     }
 
 
-def install(prefs: Path, root: Path | None = None) -> dict:
+def install(prefs: Path, root: Path | None = None, force: bool = False) -> dict:
     root = root or plugin_root()
+    data = descriptor(root)
     packages = prefs / "packages"
-    packages.mkdir(parents=True, exist_ok=True)
     target = packages / PACKAGE_FILE
-    target.write_text(json.dumps(descriptor(root), indent=4) + "\n", encoding="utf-8")
+    if target.exists() and not force:
+        try:
+            current = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = None
+        if current != data:
+            raise FileExistsError(
+                f"{target} already registers a different Houdini MCP setup; "
+                "rerun with --force to replace it"
+            )
+    packages.mkdir(parents=True, exist_ok=True)
+    # Write beside the target, then swap, so Houdini never sees a partial file.
+    temp = target.with_name(f".{PACKAGE_FILE}.tmp")
+    try:
+        temp.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
     report = {"package_file": str(target), "plugin_root": str(root.resolve()), "warnings": []}
     stale = packages / "houdini_mcp"
     if stale.is_dir():
@@ -76,12 +110,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--houdini-version", default="20.5", help="e.g. 20.5 (default)")
     parser.add_argument("--prefs", type=Path, help="Houdini user preference folder")
+    parser.add_argument(
+        "--force", action="store_true", help="Replace an existing, different houdini_mcp.json"
+    )
     args = parser.parse_args(argv)
     try:
         # Houdini's own variable; the installer honors it, the server never reads it.
         houdini_prefs = os.environ.get("HOUDINI_USER_PREF_DIR")
-        report = install(args.prefs or default_prefs(args.houdini_version, override=houdini_prefs))
-    except (OSError, FileNotFoundError) as exc:
+        prefs = args.prefs or default_prefs(
+            args.houdini_version, override=houdini_prefs, env_home=os.environ.get("HOME")
+        )
+        report = install(prefs, force=args.force)
+    except (OSError, ValueError) as exc:
         print(f"Install failed: {exc}", file=sys.stderr)
         return 1
     print(f"Wrote {report['package_file']}")

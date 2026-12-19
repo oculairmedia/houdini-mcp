@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Variables owned by Houdini itself, read only by the one-shot plugin installer.
 # They are not server configuration, so they stay out of the server docs table.
-HOUDINI_OWNED = {"HOUDINI_USER_PREF_DIR"}
+HOUDINI_OWNED = {"HOUDINI_USER_PREF_DIR", "HOME"}
 
 _READ_RE = re.compile(
     r"""os\.(?:getenv\(|environ\.get\(|environ\[)\s*["']([A-Za-z_][A-Za-z0-9_]*)["']"""

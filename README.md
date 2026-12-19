@@ -74,8 +74,11 @@ python -m houdini_mcp.install_plugin --houdini-version 20.5
 
 This writes `houdini_mcp.json` to your Houdini `packages` folder with absolute
 paths to this checkout's `houdini_plugin`. Nothing is copied, so `git pull`
-updates the plugin and no `$HOUDINI_PACKAGE_PATH` expansion is needed. Pass
-`--prefs` for a nonstandard preference folder. Then install FastMCP (step 3
+updates the plugin and no `$HOUDINI_PACKAGE_PATH` expansion is needed. It
+follows Houdini's preference rules (`HOUDINI_USER_PREF_DIR`, then `HOME` on
+Windows, and an existing `~/houdiniX.Y` on macOS); pass `--prefs` to choose the
+folder. An existing, different `houdini_mcp.json` is left untouched unless you
+pass `--force`. Then install FastMCP (step 3
 below) and restart Houdini.
 
 **Manual installation (copied folder):**

@@ -83,3 +83,62 @@ def test_requires_source_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(install_plugin, "__file__", str(tmp_path / "pkg" / "install_plugin.py"))
     with pytest.raises(FileNotFoundError, match="source clone"):
         install_plugin.plugin_root()
+
+
+def test_windows_honors_explicit_home(tmp_path):
+    """Review: Houdini uses $HOME/houdiniX.Y on Windows when HOME is set."""
+    prefs = install_plugin.default_prefs("20.5", "Windows", tmp_path, env_home="D:/studio/alice")
+    assert prefs == Path("D:/studio/alice") / "houdini20.5"
+
+
+def test_macos_prefers_existing_home_folder(tmp_path):
+    """Review: an existing ~/houdiniX.Y wins over Library/Preferences on macOS."""
+    (tmp_path / "houdini20.5").mkdir()
+    assert install_plugin.default_prefs("20.5", "Darwin", tmp_path) == tmp_path / "houdini20.5"
+
+
+def test_rejects_checkout_path_houdini_would_expand(tmp_path):
+    root = tmp_path / "$HOME" / "houdini_plugin"
+    with pytest.raises(ValueError, match="contains '\\$'"):
+        install_plugin.install(tmp_path / "prefs", root=root)
+    assert not (tmp_path / "prefs" / "packages" / "houdini_mcp.json").exists()
+
+
+def test_refuses_to_replace_different_registration_without_force(tmp_path):
+    target = tmp_path / "packages" / "houdini_mcp.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("{not json", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="--force"):
+        install_plugin.install(tmp_path)
+    target.write_text('{"hpath": "C:/other/checkout"}', encoding="utf-8")
+    with pytest.raises(FileExistsError, match="--force"):
+        install_plugin.install(tmp_path)
+    assert "other/checkout" in target.read_text(encoding="utf-8")
+    install_plugin.install(tmp_path, force=True)
+    assert json.loads(target.read_text(encoding="utf-8"))["hpath"] == ROOT.resolve().as_posix()
+    # Reinstalling the same checkout is idempotent and needs no --force.
+    install_plugin.install(tmp_path)
+
+
+def test_failed_write_keeps_previous_descriptor(tmp_path, monkeypatch):
+    install_plugin.install(tmp_path)
+    target = tmp_path / "packages" / "houdini_mcp.json"
+    before = target.read_text(encoding="utf-8")
+
+    def fail(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(install_plugin.os, "replace", fail)
+    with pytest.raises(OSError):
+        install_plugin.install(tmp_path, force=True)
+    assert target.read_text(encoding="utf-8") == before
+    assert not list(target.parent.glob(".houdini_mcp.json.tmp"))
+
+
+def test_cli_force_flag(tmp_path, capsys):
+    target = tmp_path / "packages" / "houdini_mcp.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("{}", encoding="utf-8")
+    assert install_plugin.main(["--prefs", str(tmp_path)]) == 1
+    assert "--force" in capsys.readouterr().err
+    assert install_plugin.main(["--prefs", str(tmp_path), "--force"]) == 0
