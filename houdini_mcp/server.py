@@ -1195,7 +1195,9 @@ def validate_assembly(contacts: list[dict[str, Any]]) -> dict[str, Any]:
     Measures minimum surface distance, not volume containment, load-bearing support
     or penetration depth. surfaces_meet means zero computed distance, including
     touching. confirmed_groups use passing max_gap rules only; unknown_rule_indices
-    are zero-based. Unknown is not a pass. Budget: one million triangle pairs.
+    are zero-based. Unknown is not a pass. Box bounds prune distant triangles, so only
+    nearby pairs get the exact test. Budgets per call: 20 million triangle pairs, one
+    million exact evaluations per rule, 10,000 triangles per SOP. Reports pair counts.
     """
     from .assembly import validate
 

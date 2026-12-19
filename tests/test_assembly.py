@@ -122,8 +122,9 @@ def test_failed_measurement_never_passes(scene, failure):
     elif failure == "surface":
         beam.geometryAtFrame.return_value.freeze.return_value = BASE[:, :2]
     elif failure == "pairs":
-        tri.prims.side_effect = lambda: tri.prims.return_value * 1001
-        tri.intrinsicValue.return_value = 1001
+        # Two 5,000-triangle SOPs exceed the 20M per-call pair budget.
+        tri.prims.side_effect = lambda: tri.prims.return_value * 5000
+        tri.intrinsicValue.return_value = 5000
     else:
         distance = Mock(return_value={"gap": float("nan")})
     report = json.loads(inspect_contacts(hou, json.dumps([RULE]), distance))
@@ -156,5 +157,61 @@ def test_invalid_mesh_and_pair_budget():
         surface_gap(BASE, BASE + [0, 0, 1e200])
     with pytest.raises(ValueError, match="finite triangles"):
         surface_gap([], BASE)
-    with pytest.raises(ValueError, match="pair budget"):
-        surface_gap(np.repeat(BASE, 1001, axis=0), np.repeat(BASE, 1000, axis=0))
+    with pytest.raises(ValueError, match=r"6 pairs, budget 5\. Isolate"):
+        surface_gap(np.repeat(BASE, 3, axis=0), np.repeat(BASE, 2, axis=0), max_pairs=5)
+    with pytest.raises(ValueError, match="Exact pair budget exceeded"):
+        surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=0)
+
+
+def test_exact_budget_caps_evaluations_and_allows_proven_answers():
+    """Review: never exceed max_exact, but return when the evaluated pairs prove it."""
+    proven = surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=1)
+    assert proven["gap"] == 0 and proven["evaluated_pairs"] == 1
+    # Boxes overlap but surfaces sit 1/sqrt(2) apart, so one check cannot prove it.
+    corner = np.array([[[1.5, 1.5, 0], [3, 3, 0], [3, 1.5, 0]]])
+    with pytest.raises(ValueError, match="1 nearest candidates of 3 could not prove"):
+        surface_gap(np.repeat(BASE, 3, axis=0), corner, max_exact=1)
+    full = surface_gap(np.repeat(BASE, 3, axis=0), corner, max_exact=3)
+    assert full["gap"] == pytest.approx(2**-0.5) and full["evaluated_pairs"] <= 3
+
+
+@pytest.mark.parametrize("x", [1000.2, 1e6 + 0.2])
+def test_rounding_never_prunes_the_only_pair(x):
+    """Review: far-from-origin parallel triangles were pruned by roundoff."""
+    near = np.array([[[x, 0, 0], [x, 2, 0], [x, 0, 2]]])
+    result = surface_gap(near, near + [0.003, 0, 0])
+    assert result["gap"] == pytest.approx(0.003, rel=1e-6)
+    assert result["evaluated_pairs"] == 1
+
+
+def grid(count, z, scale=1.0):
+    """count x count unit squares as triangles at height z."""
+    cells = []
+    for i in range(count):
+        for j in range(count):
+            x, y = i * scale, j * scale
+            cells.append([[x, y, z], [x + scale, y, z], [x, y + scale, z]])
+            cells.append([[x + scale, y, z], [x + scale, y + scale, z], [x, y + scale, z]])
+    return np.array(cells)
+
+
+def test_whole_part_contact_is_measured_not_unknown():
+    """F3: a 1,200 x 952 triangle pairing is normal and must get an exact answer."""
+    rotor, stage = grid(25, 0.003)[:1200], grid(22, 0.0)[:952]
+    result = surface_gap(rotor, stage)
+    assert result["gap"] == pytest.approx(0.003)
+    assert result["pairs"] == 1200 * 952
+    assert result["evaluated_pairs"] < result["pairs"]
+    far = surface_gap(rotor + [0, 0, 5], stage)
+    assert far["gap"] == pytest.approx(5.003)
+    # Distant parts are mostly pruned: under 2% of all pairs get the exact test.
+    assert far["evaluated_pairs"] < far["pairs"] // 50
+
+
+def test_pruned_result_matches_exhaustive_search():
+    rng = np.random.default_rng(7)
+    left = rng.random((12, 3, 3)) * 4
+    right = rng.random((10, 3, 3)) * 4 + [3, 0, 0]
+    pruned = surface_gap(left, right)["gap"]
+    exhaustive = min(surface_gap(a[None], b[None])["gap"] for a in left for b in right)
+    assert pruned == pytest.approx(exhaustive)
