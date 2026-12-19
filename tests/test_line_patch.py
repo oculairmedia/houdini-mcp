@@ -3,7 +3,8 @@ from unittest.mock import Mock
 import pytest
 
 from houdini_mcp import application, server
-from houdini_mcp.core.line_patch import patch_lines
+from houdini_mcp.core import line_patch
+from houdini_mcp.core.line_patch import patch_lines, patch_lines_counted
 
 EDITS = [{"find": "a", "replace": "b"}, {"find": "b", "replace": "a"}]
 
@@ -31,6 +32,29 @@ def test_multiline_statement_patch():
         {"find": "int n = 4;", "replace": "int n = 4;\nint m = 2;"},
     ]
     assert patch_lines(vex, edits) == "int n = 4;\r\nint m = 2;\r\nfloat r = 1.0;\r\nv@N = 0;\r\n"
+
+
+def test_matched_lines_counts_original_lines():
+    """Review: one two-line edit matches two original lines, not one."""
+    patched, matched = patch_lines_counted("a\nb\nc", [{"find": "a\nb", "replace": "x"}])
+    assert patched == "x\nc" and matched == 2
+
+
+def test_unterminated_last_line_keeps_crlf():
+    """Review: expanding the final unterminated line must not mix endings."""
+    assert patch_lines("a\r\nb", [{"find": "b", "replace": "x\ny"}]) == "a\r\nx\r\ny"
+    assert patch_lines("b", [{"find": "b", "replace": "x\ny"}]) == "x\ny"
+
+
+def test_line_limit_bounds_matching_work(monkeypatch):
+    monkeypatch.setattr(line_patch, "MAX_LINES", 3)
+    with pytest.raises(ValueError, match="at most 3 lines"):
+        patch_lines("a\nb\nc\nd", EDITS)
+
+
+def test_large_text_matches_from_first_line_index():
+    text = "".join(f"line {i}\n" for i in range(50_000)) + "a\nb\n"
+    assert patch_lines(text, [{"find": "a\nb", "replace": "x"}]).endswith("x\n")
 
 
 def test_multiline_find_at_end_without_newline():
@@ -108,7 +132,7 @@ def test_verified_write(parm, mode):
         parm.set.assert_called_once_with("b\na", follow_parm_reference=False)
 
 
-@pytest.mark.parametrize("mode", ["success", "stale", "ignored"])
+@pytest.mark.parametrize("mode", ["success", "stale", "ignored", "block"])
 def test_patch_one_scoped_undo_group(mock_connection, tmp_path, monkeypatch, mode):
     from types import SimpleNamespace
 
@@ -137,7 +161,8 @@ def test_patch_one_scoped_undo_group(mock_connection, tmp_path, monkeypatch, mod
         mock_connection.undos.undoLabels = lambda: ("artist edit",)
     elif mode == "ignored":
         target.set = Mock()
-    result = server.patch_parameter_lines("/obj/a", "snippet", EDITS)
+    edits = [{"find": "a\nb", "replace": "x"}] if mode == "block" else EDITS
+    result = server.patch_parameter_lines("/obj/a", "snippet", edits)
     if mode == "stale":
         assert result["status"] == "error" and result["outcome"] == "not_applied"
         assert result["_transaction"]["transaction_result"] == "not_applied"
@@ -150,8 +175,10 @@ def test_patch_one_scoped_undo_group(mock_connection, tmp_path, monkeypatch, mod
         assert mock_connection.undos.performed_undos == 1
         return
     assert result["status"] == "success"
-    assert result["matched_lines"] == 2
+    # Two original lines match either as two edits or one multi-line edit.
+    assert result["matched_lines"] == 2 and result["edits"] == len(edits)
     assert result["_transaction"]["affected_paths"] == ["/obj/a"]
     assert result["_transaction"]["transaction_result"] == "committed"
     assert len(mock_connection.undos.closed_groups) == 1
-    target.set.assert_called_once_with("b\na", follow_parm_reference=False)
+    expected = "x" if mode == "block" else "b\na"
+    target.set.assert_called_once_with(expected, follow_parm_reference=False)
