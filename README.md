@@ -66,7 +66,19 @@ For Codex Desktop on Windows, see the dedicated setup notes in
 
 The Houdini plugin runs the MCP server directly inside Houdini, using stdio transport. This is the simplest setup with no network configuration required.
 
-**Installation:**
+**Installation (recommended):** from a source clone, run
+
+```bash
+python -m houdini_mcp.install_plugin --houdini-version 20.5
+```
+
+This writes `houdini_mcp.json` to your Houdini `packages` folder with absolute
+paths to this checkout's `houdini_plugin`. Nothing is copied, so `git pull`
+updates the plugin and no `$HOUDINI_PACKAGE_PATH` expansion is needed. Pass
+`--prefs` for a nonstandard preference folder. Then install FastMCP (step 3
+below) and restart Houdini.
+
+**Manual installation (copied folder):**
 
 1. Copy the `houdini_plugin` folder to your Houdini packages directory:
    ```bash
@@ -87,6 +99,9 @@ The Houdini plugin runs the MCP server directly inside Houdini, using stdio tran
    ```
 
    The descriptor must sit next to the `houdini_mcp` folder (not inside it), because Houdini resolves `$HOUDINI_PACKAGE_PATH` to the folder containing the .json.
+   On Windows, Houdini 20.5.278 was reported to leave `houdini_mcp_plugin`
+   unimportable with this layout. If that happens, use the recommended
+   installer. A copied folder also does not update when you pull the repo.
 
 3. Install FastMCP in Houdini's Python:
    ```bash

@@ -10,6 +10,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Variables owned by Houdini itself, read only by the one-shot plugin installer.
+# They are not server configuration, so they stay out of the server docs table.
+HOUDINI_OWNED = {"HOUDINI_USER_PREF_DIR"}
+
 _READ_RE = re.compile(
     r"""os\.(?:getenv\(|environ\.get\(|environ\[)\s*["']([A-Za-z_][A-Za-z0-9_]*)["']"""
 )
@@ -20,7 +24,7 @@ def collect_code_vars(package_dir: Path | None = None) -> set[str]:
     names: set[str] = set()
     for path in package_dir.rglob("*.py"):
         names.update(_READ_RE.findall(path.read_text(encoding="utf-8")))
-    return names
+    return names - HOUDINI_OWNED
 
 
 def readme_table_vars(text: str) -> set[str]:
