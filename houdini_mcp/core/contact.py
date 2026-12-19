@@ -28,12 +28,18 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
     # bound need the exact test, evaluated nearest first.
     lo_a, hi_a, lo_b, hi_b = a.min(1), a.max(1), b.min(1), b.max(1)
     cen_a, cen_b = a.mean(1), b.mean(1)
+    # Rounding in these subtractions scales with coordinate magnitude; widen
+    # both bounds by a generous margin so a valid pair is never pruned.
+    scale = max(1.0, float(np.abs(a).max()), float(np.abs(b).max()))
+    slack = 64 * np.finfo(float).eps * scale
     rows = max(1, 4_000_000 // len(b))
     upper = float("inf")
     for i in range(0, len(a), rows):
         d = cen_a[i : i + rows, None] - cen_b[None]
         upper = min(upper, float(np.sqrt((d * d).sum(-1)).min()))
+    upper += slack
     keep_i, keep_j, bound = [], [], []
+    kept = 0
     for i in range(0, len(a), rows):
         gap = np.maximum(
             0,
@@ -41,8 +47,15 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
                 lo_a[i : i + rows, None] - hi_b[None], lo_b[None] - hi_a[i : i + rows, None]
             ),
         )
-        lower = np.sqrt((gap * gap).sum(-1))
+        lower = np.maximum(0, np.sqrt((gap * gap).sum(-1)) - slack)
         ii, jj = np.nonzero(lower <= upper)
+        kept += len(ii)
+        # Bound memory before materialising candidates for the exact search.
+        if kept > max_exact:
+            raise ValueError(
+                f"Exact pair budget exceeded: over {max_exact} candidate pairs of {pairs}. "
+                "Isolate the touching region, then measure again"
+            )
         keep_i.append(ii + i)
         keep_j.append(jj)
         bound.append(lower[ii, jj])
@@ -64,16 +77,12 @@ def surface_gap(left, right, max_pairs=20_000_000, max_exact=1_000_000):
                 witness.reverse()
 
     # A closest pair is vertex-face or edge-edge, unless an edge pierces a face.
-    for start in range(0, len(ia), 8192):
-        if bound[start] ** 2 >= best:
-            break
-        if evaluated >= max_exact:
-            raise ValueError(
-                f"Exact pair budget exceeded: {len(ia)} candidate pairs of {pairs}, "
-                f"budget {max_exact}. Isolate the touching region, then measure again"
-            )
-        x, y = a[ia[start : start + 8192]], b[jb[start : start + 8192]]
+    start = 0
+    while start < len(ia) and bound[start] ** 2 < best:
+        stop = min(start + 8192, len(ia))
+        x, y = a[ia[start:stop]], b[jb[start:stop]]
         evaluated += len(x)
+        start = stop
         for swap, (s, t) in enumerate(((x, y), (y, x))):
             n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
             n /= np.linalg.norm(n, axis=1)[:, None]

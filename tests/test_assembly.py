@@ -163,6 +163,22 @@ def test_invalid_mesh_and_pair_budget():
         surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=0)
 
 
+def test_exact_budget_bounds_candidates_not_just_batches():
+    """Review: three coincident pairs must not be evaluated under a budget of one."""
+    with pytest.raises(ValueError, match="over 1 candidate pairs of 3"):
+        surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=1)
+    assert surface_gap(np.repeat(BASE, 3, axis=0), BASE, max_exact=3)["evaluated_pairs"] == 3
+
+
+@pytest.mark.parametrize("x", [1000.2, 1e6 + 0.2])
+def test_rounding_never_prunes_the_only_pair(x):
+    """Review: far-from-origin parallel triangles were pruned by roundoff."""
+    near = np.array([[[x, 0, 0], [x, 2, 0], [x, 0, 2]]])
+    result = surface_gap(near, near + [0.003, 0, 0])
+    assert result["gap"] == pytest.approx(0.003, rel=1e-6)
+    assert result["evaluated_pairs"] == 1
+
+
 def grid(count, z, scale=1.0):
     """count x count unit squares as triangles at height z."""
     cells = []
@@ -182,7 +198,9 @@ def test_whole_part_contact_is_measured_not_unknown():
     assert result["pairs"] == 1200 * 952
     assert result["evaluated_pairs"] < result["pairs"]
     far = surface_gap(rotor + [0, 0, 5], stage)
-    assert far["gap"] == pytest.approx(5.003) and far["evaluated_pairs"] <= 16384
+    assert far["gap"] == pytest.approx(5.003)
+    # Distant parts are mostly pruned: under 2% of all pairs get the exact test.
+    assert far["evaluated_pairs"] < far["pairs"] // 50
 
 
 def test_pruned_result_matches_exhaustive_search():
