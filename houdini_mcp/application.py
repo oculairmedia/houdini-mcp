@@ -400,7 +400,7 @@ def inspect_visual(
 def prepare_line_patch(
     node_path: str, param_name: str, edits: list[dict[str, str]], host: str, port: int
 ):
-    from .core.line_patch import patch_lines
+    from .core.line_patch import patch_lines_counted
 
     hou = ensure_connected(host, port)
     node = hou.node(node_path)
@@ -416,7 +416,7 @@ def prepare_line_patch(
     if parm.keyframes() or parm.isLocked() or not hou.undos.areEnabled():
         raise ValueError("Expected an editable static parameter with undo enabled")
     original = parm.unexpandedString()
-    patched = patch_lines(original, edits)
+    patched, matched = patch_lines_counted(original, edits)
 
     def apply_patch():
         if (
@@ -439,7 +439,8 @@ def prepare_line_patch(
             "status": "success",
             "node_path": node_path,
             "param_name": param_name,
-            "matched_lines": len(edits),
+            "matched_lines": matched,
+            "edits": len(edits),
         }
 
     return apply_patch
