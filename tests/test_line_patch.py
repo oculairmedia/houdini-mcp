@@ -57,6 +57,27 @@ def test_large_text_matches_from_first_line_index():
     assert patch_lines(text, [{"find": "a\nb", "replace": "x"}]).endswith("x\n")
 
 
+def test_blank_lines_inside_a_run():
+    """Review: a blank interior line is part of a valid whole-line block."""
+    assert patch_lines("a\n\nb\nc", [{"find": "a\n\nb", "replace": "x"}]) == "x\nc"
+
+
+def test_repeated_lines_match_in_linear_time():
+    """Review: 40,000 identical lines must not make matching quadratic."""
+    import time
+
+    text = "a\n" * 40_000 + "b\n"
+    began = time.perf_counter()
+    patched = patch_lines(text, [{"find": "a\n" * 19_999 + "a\nb", "replace": "x"}])
+    assert time.perf_counter() - began < 0.5
+    assert patched == "a\n" * 20_000 + "x\n"
+
+
+def test_overlapping_self_similar_runs_are_ambiguous():
+    with pytest.raises(ValueError, match="Ambiguous"):
+        patch_lines("a\na\na", [{"find": "a\na", "replace": "x"}])
+
+
 def test_multiline_find_at_end_without_newline():
     assert patch_lines("a\nb\nc", [{"find": "b\nc", "replace": "x"}]) == "a\nx"
 
@@ -73,7 +94,10 @@ def test_multiline_find_at_end_without_newline():
         ("a\nb\nc", [{"find": "a\nb", "replace": "x"}, {"find": "b\nc", "replace": "y"}]),
         ("a\nb\na\nb", [{"find": "a\nb", "replace": "x"}]),
         ("a\nb", [{"find": "a\n\nb", "replace": "x"}]),
+        ("a\n\nb", [{"find": "\na", "replace": "x"}]),
+        ("a\n\nb", [{"find": "a\n", "replace": "x"}]),
         ("a\nb", [{"find": "a\nc", "replace": "x"}]),
+        ("a\nb", [{"find": "b\na", "replace": "x"}]),
         ("a", [{"find": "a", "replace": 1}]),
         ("a", [{"find": ["a"], "replace": "x"}]),
     ],
