@@ -1103,8 +1103,8 @@ def validate_motion(
 ) -> dict[str, Any]:
     """Check marker motion at 2-64 increasing frames in SOP-local space.
 
-    Requires a marker SOP with 1-4096 points and an integer point attribute "id";
-    mesh nodes are not sampled. Per-frame limits are proven only by consecutive
+    Samples identified points, not primitives: the SOP needs 1-4096 points with an
+    integer point attribute "id", usually a marker SOP. Per-frame limits are proven only by consecutive
     frames. Any gap returns unknown with peak_mean_over_gap, a lower bound, but a
     gap chord that already exceeds the limit fails. Optionally compare first and
     last positions; include the repeated endpoint for a loop. Not swept collision.

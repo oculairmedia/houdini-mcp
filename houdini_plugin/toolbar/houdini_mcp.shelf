@@ -168,8 +168,11 @@ try:
         if result[0] == 0 and hou.ui.displayMessage(
             "Known issue: on Windows, the plugin listener has crashed Houdini "
             "20.5.278. Save your work before starting it.\n\n"
-            "Safer alternative in Python Shell:\n"
-            "import hrpyc; hrpyc.start_server(port=18811)",
+            "Alternative: Houdini's own listener in the Python Shell\n"
+            "import hrpyc; hrpyc.start_server(port=18811)\n"
+            "It bypasses this plugin's loopback, token and trusted-network\n"
+            "checks, and Stop/Status/Self-Test here will not manage it.\n"
+            "Use it only on a machine or network you control.",
             buttons=("Start plugin listener", "Cancel"),
             default_choice=1,
             close_choice=1,

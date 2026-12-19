@@ -85,3 +85,4 @@ def test_start_remote_warns_before_known_windows_crash():
         "status = start_hrpyc_server(port=port)"
     )
     assert "default_choice=1" in script and "hrpyc.start_server" in script
+    assert "bypasses this plugin's loopback" in script and "Safer" not in script

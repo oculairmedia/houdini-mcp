@@ -43,8 +43,8 @@ def sample(hou, path, frames, speed_limit, closure):
                 or attr.dataType() != hou.attribData.Int
             ):
                 raise ValueError(
-                    'Expected an integer point attribute named "id" on a marker SOP; '
-                    "mesh nodes are not sampled"
+                    'Expected an integer point attribute named "id"; only points that '
+                    "carry it are sampled, so add a marker SOP or id to a mesh"
                 )
             ids = geo.pointIntAttribValues("id")
             xyz = geo.pointFloatAttribValues("P")
