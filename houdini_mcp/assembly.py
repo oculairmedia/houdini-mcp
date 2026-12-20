@@ -33,7 +33,7 @@ def inspect_contacts(hou, raw, distance):
 
     start = hou.frame()
     cache = {}
-    remaining = 1000000
+    remaining = 20_000_000
 
     def triangles(path):
         if path in cache:
@@ -67,7 +67,11 @@ def inspect_contacts(hou, raw, distance):
                 raise ValueError("SOPs must share one local network")
             a, b = triangles(rule["a"]), triangles(rule["b"])
             if len(a) * len(b) > remaining:
-                raise ValueError("Triangle pair budget exceeded")
+                raise ValueError(
+                    f"Triangle pair budget exceeded: {len(a) * len(b)} pairs, "
+                    f"{remaining} left of 20000000 for this call. Check fewer rules "
+                    "per call or isolate the touching region into its own SOPs"
+                )
             remaining -= len(a) * len(b)
             result = distance(a, b)
             gap = result["gap"]
