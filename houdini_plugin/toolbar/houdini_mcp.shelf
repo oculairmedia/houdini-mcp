@@ -162,6 +162,25 @@ try:
             title="Houdini MCP Remote"
         )
 
+        # The plugin listener hard-crashed Houdini 20.5.278 on Windows
+        # (houdini-mcp-f5p). Until fixed, require an explicit choice and
+        # recommend Houdini's own listener on Windows.
+        if result[0] == 0 and hou.ui.displayMessage(
+            "Known issue: on Windows, the plugin listener has crashed Houdini "
+            "20.5.278. Save your work before starting it.\n\n"
+            "Alternative: Houdini's own listener in the Python Shell\n"
+            "import hrpyc; hrpyc.start_server(port=18811)\n"
+            "It bypasses this plugin's loopback, token and trusted-network\n"
+            "checks, and Stop/Status/Self-Test here will not manage it.\n"
+            "Use it only on a machine or network you control.",
+            buttons=("Start plugin listener", "Cancel"),
+            default_choice=1,
+            close_choice=1,
+            title="Houdini MCP Remote",
+            severity=hou.severityType.Warning,
+        ) != 0:
+            result = (1, result[1])
+
         if result[0] == 0:  # OK pressed
             try:
                 port = int(result[1])

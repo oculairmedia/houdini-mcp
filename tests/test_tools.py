@@ -3594,6 +3594,23 @@ class TestLayoutTools:
         assert result["status"] == "error"
         assert "not found" in result["message"].lower()
 
+    def test_create_network_box_missing_member_not_applied(self, mock_connection):
+        """A missing member is rejected before the box is created."""
+        from houdini_mcp.tools import create_network_box
+
+        geo = MockHouNode(path="/obj/geo1", name="geo1", node_type="geo")
+        mock_connection.add_node(geo)
+
+        result = create_network_box(
+            parent_path="/obj/geo1",
+            node_paths=["/obj/geo1/missing"],
+            host="localhost",
+            port=18811,
+        )
+
+        assert result["status"] == "error" and result["outcome"] == "not_applied"
+        assert result["message"] == "Node not found: /obj/geo1/missing"
+
     def test_create_network_box_empty_nodes(self, mock_connection):
         """Test error with no nodes specified."""
         from houdini_mcp.tools import create_network_box

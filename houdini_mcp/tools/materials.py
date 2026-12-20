@@ -78,6 +78,7 @@ def create_material(
         else:
             return {
                 "status": "error",
+                "outcome": "not_applied",
                 "message": f"Parent context not found: {parent_path}",
             }
 
@@ -162,7 +163,11 @@ def assign_material(
     # Validate geometry node
     geo_node = hou.node(geometry_path)
     if geo_node is None:
-        return {"status": "error", "message": f"Geometry node not found: {geometry_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Geometry node not found: {geometry_path}",
+        }
 
     # Check if it's an OBJ-level geo node
     node_type = geo_node.type().name()
@@ -178,7 +183,11 @@ def assign_material(
     # Validate material exists
     mat_node = hou.node(material_path)
     if mat_node is None:
-        return {"status": "error", "message": f"Material not found: {material_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Material not found: {material_path}",
+        }
 
     # Method 1: Try setting shop_materialpath on the OBJ node directly
     mat_parm = geo_node.parm("shop_materialpath")
@@ -277,7 +286,11 @@ def get_material_info(
 
     mat_node = hou.node(material_path)
     if mat_node is None:
-        return {"status": "error", "message": f"Material not found: {material_path}"}
+        return {
+            "status": "error",
+            "outcome": "not_applied",
+            "message": f"Material not found: {material_path}",
+        }
 
     # Get basic info
     result: dict[str, Any] = {
