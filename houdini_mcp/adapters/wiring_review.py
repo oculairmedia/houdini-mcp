@@ -15,13 +15,15 @@ def inspect_wiring(hou, path, expected):
         required = slots = 2
     else:
         raise ValueError("Expected vellumsolver or copytopoints")
-    if expected is not None and len(expected) != slots:
-        raise ValueError(f"Expected {slots} source paths in connector order")
+    if expected is not None and (
+        not required <= len(expected) <= slots or any(not p.startswith("/") for p in expected)
+    ):
+        raise ValueError(f"Expected {required}-{slots} absolute source paths in connector order")
     wires = {w.inputIndex(): w for w in node.inputConnections()}
     checks = []
     for i in range(slots):
         wire = wires.get(i)
-        if wire is None and i >= required and expected is None:
+        if wire is None and i >= required and i >= len(expected or []):
             continue
         row = {"slot": i, "role": labels[i], "status": "unknown"}
         checks.append(row)
@@ -29,10 +31,13 @@ def inspect_wiring(hou, path, expected):
             row.update(status="fail", reason="Missing input")
             continue
         source = wire.inputNode()
+        if source is None:
+            row["reason"] = "Unresolved source"
+            continue
         index = wire.outputIndex()
         actual = source.outputLabels()[index]
         row.update(source=source.path(), output=index, output_label=actual)
-        if expected is not None:
+        if expected is not None and i < len(expected):
             row["expected_source"] = expected[i]
             row["status"] = "pass" if expected[i] == source.path() else "fail"
         if kind == "vellumsolver" and actual in roles and labels[i] in roles:

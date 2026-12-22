@@ -954,8 +954,8 @@ def ping_houdini() -> dict[str, Any]:
 def validate_wiring(node_path: str, expected_sources: list[str] | None = None) -> dict[str, Any]:
     """Check Vellum solver stream labels or Copy to Points input order without cooking.
 
-    Pass expected_sources in slot order (source, targets for Copy to Points;
-    geometry, constraints, collision for Vellum). Generic outputs without explicit
+    Pass absolute expected_sources in slot order (source, targets for Copy to Points;
+    geometry, constraints, optional collision for Vellum). Generic outputs without explicit
     expectations are unknown. Checks connections only, not cooked data.
     """
     from .adapters.wiring_review import inspect_wiring

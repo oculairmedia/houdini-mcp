@@ -35,6 +35,16 @@ def test_stream_mismatch(scene):
     node.geometry.assert_not_called()
 
 
+def test_optional_collision_and_unresolved_input(scene):
+    hou, _, wires = scene
+    assert inspect_wiring(hou, "/sim", ["/con", "/con"])["status"] == "pass"
+    assert inspect_wiring(hou, "/sim", ["/wrong", "/con"])["status"] == "fail"
+    with pytest.raises(ValueError, match="absolute"):
+        inspect_wiring(hou, "/sim", ["con", "/con"])
+    wires[0].inputNode.return_value = None
+    assert inspect_wiring(hou, "/sim", None)["status"] == "unknown"
+
+
 def test_copy_roles(scene):
     hou, node, wires = scene
     node.type.return_value.name.return_value = "copytopoints::2.0"
