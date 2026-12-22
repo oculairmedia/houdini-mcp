@@ -157,6 +157,7 @@ BUILTINS = (
     "timeline",
     "build",
     "render_sequence",
+    "ranges",
     "publication",
     "delivery",
     "boundary",

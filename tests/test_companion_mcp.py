@@ -73,6 +73,24 @@ async def test_feedback_returns_native_mcp_images(monkeypatch):
     assert any(getattr(item, "type", None) == "image" for item in result.content)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["simulate_range", "render_range"])
+async def test_range_submission_is_nonblocking(monkeypatch, operation):
+    from fastmcp import Client, FastMCP
+
+    connection = Mock()
+    connection.run.return_value = {"job_id": "one", "state": "queued"}
+    monkeypatch.setattr(companion_tools, "client", lambda: connection)
+    server = FastMCP("companion-test")
+    companion_tools.register(server)
+    params = {"path": "/obj/cloth/OUT", "start": 1, "end": 168}
+    if operation == "render_range":
+        params.update(cameras=["/obj/cam"], resolution=640)
+    async with Client(server) as client:
+        await client.call_tool(operation, {**params, "request_id": "test"})
+    connection.run.assert_called_once_with(operation, params, 0, "test")
+
+
 def test_companion_coverage_rejects_unmapped_exports():
     with pytest.raises(RuntimeError, match="save_scene"):
         companion_tools.ToolAdapter.validate_coverage({"get_scene_info", "save_scene"})
