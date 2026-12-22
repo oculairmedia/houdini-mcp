@@ -977,6 +977,20 @@ def ping_houdini() -> dict[str, Any]:
 
 
 @mcp.tool
+def validate_wiring(node_path: str, expected_sources: list[str] | None = None) -> dict[str, Any]:
+    """Check Vellum solver stream labels or Copy to Points input order without cooking.
+
+    Pass absolute expected_sources in slot order (source, targets for Copy to Points;
+    geometry, constraints, optional collision for Vellum). Generic outputs without explicit
+    expectations are unknown. Checks connections only, not cooked data.
+    """
+    from .adapters.wiring_review import inspect_wiring
+    from .connection import ensure_connected
+
+    return inspect_wiring(ensure_connected(HOUDINI_HOST, HOUDINI_PORT), node_path, expected_sources)
+
+
+@mcp.tool
 def connect_nodes(
     src_path: str, dst_path: str, dst_input_index: int = 0, src_output_index: int = 0
 ) -> dict[str, Any]:
