@@ -46,6 +46,7 @@ class Runtime:
         self.watchers = Watchers(hou, self.ledger)
         self.server = None
         self.stopping = False
+        self.range_job = None
         self.descriptor = home() / "sessions" / f"{os.getpid()}.json"
         self.capabilities = {
             "houdini": hou.applicationVersionString(),
@@ -238,12 +239,18 @@ class Runtime:
             self.stop()
             return
         self.watchers.poll()
-        job = self.ledger.take()
+        job = self.range_job or self.ledger.take()
+        self.range_job = None
         if job is None:
             return
         jid = job["job_id"]
         try:
+            if job["scene_id"] != self.ledger.scene_id:
+                raise CompanionError("STALE_SCENE", "Scene replaced during job")
             result = self.operations.execute(job)
+            if job["operation"] in ("simulate_range", "render_range") and not result["complete"]:
+                self.range_job = job
+                return
             try:
                 self.watchers.track(result)
             except Exception as exc:

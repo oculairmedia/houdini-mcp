@@ -204,6 +204,12 @@ class Ledger:
             self.jobs[jid]["phase"] = phase
             self.event("job.phase", job_id=jid, phase=phase)
 
+    def progress(self, jid, progress):
+        with self.lock:
+            self.jobs[jid]["progress"] = dict(progress)
+            self.last_tick = time.time()
+            self._save(self.jobs[jid])
+
     def finish(self, jid, result=None, error=None):
         with self.lock:
             job = self.jobs[jid]
@@ -214,6 +220,8 @@ class Ledger:
                 (job["finished_at"] - job.get("started_at", job["submitted_at"])) * 1000, 2
             )
             job["error" if error else "result"] = error if error else result
+            if error and error.get("code") == "CANCEL_REQUESTED" and job["cancel_requested"]:
+                job["state"] = "cancelled"
             if self.active == jid:
                 self.active = None
             self._save(job)

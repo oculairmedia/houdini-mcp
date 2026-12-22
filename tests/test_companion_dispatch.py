@@ -21,6 +21,57 @@ def runtime(tmp_path, monkeypatch):
     return Runtime(hou, 0)
 
 
+def submit_range(runtime, operation="simulate_range", **extra):
+    params = {"path": "/obj/cloth", "start": 1, "end": 3, **extra}
+    return runtime.ledger.submit(request(runtime.ledger, operation=operation, params=params))[
+        "job_id"
+    ]
+
+
+def test_range_progress_and_cancel(runtime):
+    h = runtime.hou
+    h.SopNode = Mock
+    node = h.node.return_value
+    node.errors.return_value = ()
+    jid = submit_range(runtime)
+    runtime.tick()
+    assert runtime.ledger.get(jid)["progress"]["completed"] == 1
+    assert submit_range(runtime) == jid
+    assert runtime.ledger.cancel(jid)["state"] == "running"
+    runtime.tick()
+    assert runtime.ledger.get(jid)["state"] == "cancelled"
+    node.geometryAtFrame.assert_called_once_with(1)
+
+
+def test_simulation_pulls_each_frame(runtime):
+    runtime.hou.SopNode = Mock
+    node = runtime.hou.node.return_value
+    node.errors.return_value = ()
+    jid = submit_range(runtime)
+    for _ in range(3):
+        runtime.tick()
+    assert runtime.ledger.get(jid)["state"] == "succeeded"
+    assert [c.args for c in node.geometryAtFrame.call_args_list] == [(1,), (2,), (3,)]
+
+
+def test_no_implicit_simulation_resume(runtime):
+    with pytest.raises(CompanionError):
+        submit_range(runtime, resume=True)
+
+
+def test_render_continuation_refuses_replaced_scene(runtime):
+    runtime.operations.call = Mock(
+        side_effect=[{}, {"completed": 1, "rendered_frame": 1, "manifest": "manifest"}]
+    )
+    jid = submit_range(runtime, "render_range", cameras=["/obj/cam"])
+    runtime.tick()
+    assert runtime.ledger.get(jid)["progress"]["render_id"] == jid
+    runtime.ledger.new_scene()
+    runtime.tick()
+    assert runtime.ledger.get(jid)["error"]["code"] == "STALE_SCENE"
+    assert runtime.operations.call.call_count == 2
+
+
 @pytest.mark.parametrize("seconds", [True, -1, 1.01, float("nan"), "1"])
 def test_invalid_wait_never_submits(runtime, seconds):
     with pytest.raises(CompanionError, match="wait_seconds"):

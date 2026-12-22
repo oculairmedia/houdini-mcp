@@ -56,6 +56,31 @@ def register(mcp):
         return client().run(operation, params, min(max(wait_seconds, 0), 30), request_id)
 
     @mcp.tool
+    def simulate_range(path: str, start: int, end: int, request_id: str) -> dict:
+        """Pull 1-300 sequential SOP cooks. Poll companion_job; companion_cancel stops between frames. No checkpoint resume or disk cache."""
+        return client().run(
+            "simulate_range", {"path": path, "start": start, "end": end}, 0, request_id
+        )
+
+    @mcp.tool
+    def render_range(
+        path: str, start: int, end: int, cameras: list[str], request_id: str, resolution: int = 640
+    ) -> dict:
+        """Render cached/deterministic SOP frames. Poll companion_job, cancel between phases. Resume pinned render.step with job ID as render_id in same session and scene only; release with render.release."""
+        return client().run(
+            "render_range",
+            {
+                "path": path,
+                "start": start,
+                "end": end,
+                "cameras": cameras,
+                "resolution": resolution,
+            },
+            0,
+            request_id,
+        )
+
+    @mcp.tool
     def companion_job(job_id: str, wait_seconds: float = 0) -> dict:
         """Recover a job after reconnecting; optionally wait up to 30 seconds."""
         return client().wait(job_id, min(max(wait_seconds, 0), 30))
