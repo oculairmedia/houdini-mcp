@@ -888,6 +888,32 @@ def create_render_node(
 
 
 @mcp.tool
+def sample_points(
+    node_path: str, bbox: list[float], max_n: StrictInt = 64, attributes: list[str] | None = None
+) -> dict[str, Any]:
+    """Sample point numbers evenly within inclusive SOP-local [xmin,ymin,zmin,xmax,ymax,zmax].
+
+    Returns up to 500 points with requested numeric attributes (default P).
+    Sampled output is not a whole-mesh validation. Check items_truncated for response limits.
+    """
+    from .adapters.point_sample import sample
+    from .connection import ensure_connected, get_connection
+    from .core.responses import apply_response_cap
+
+    hou = ensure_connected(HOUDINI_HOST, HOUDINI_PORT)
+    return apply_response_cap(
+        sample(
+            hou,
+            get_connection(),
+            node_path,
+            bbox,
+            ["P"] if attributes is None else attributes,
+            max_n,
+        )
+    )
+
+
+@mcp.tool
 async def find_error_nodes(
     root_path: str = "/",
     include_warnings: bool = True,
